@@ -9,7 +9,7 @@ dependencies = []
 package = false
 
 [tool.uv.workspace]
-members = ["apps/api", "core", "seed"]
+members = ["apps/api", "core", "seed", "llm", "eval"]
 
 [dependency-groups]
 dev = [
@@ -22,7 +22,14 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["apps/api/tests", "seed/tests", "tests"]
+testpaths = [
+  "apps/api/tests",
+  "core/tests",
+  "seed/tests",
+  "llm/tests",
+  "eval/tests",
+  "tests",
+]
 pythonpath = ["tests/integration"]
 addopts = "-ra --strict-markers"
 markers = [
@@ -32,11 +39,30 @@ markers = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["apps/api/src", "apps/api/tests", "core/src", "seed/src", "seed/tests", "tests"]
+files = [
+  "apps/api/src",
+  "apps/api/tests",
+  "core/src",
+  "core/tests",
+  "seed/src",
+  "seed/tests",
+  "llm/src",
+  "llm/tests",
+  "eval/src",
+  "eval/tests",
+  "tests",
+]
 mypy_path = "tests/integration"
 
 [[tool.mypy.overrides]]
-module = ["faker", "faker.*", "testcontainers", "testcontainers.*"]
+module = [
+  "faker",
+  "faker.*",
+  "testcontainers",
+  "testcontainers.*",
+  "yaml",
+  "yaml.*",
+]
 ignore_missing_imports = true
 
 [tool.ruff]

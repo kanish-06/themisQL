@@ -1,0 +1,212 @@
+diff --git a/.env.example b/.env.example
+index 77a2458..8b53c97 100644
+--- a/.env.example
++++ b/.env.example
+@@ -8,3 +8,12 @@ APP_DB_PASSWORD=themis_local_app
+ API_PORT=8000
+ TARGET_DB_PORT=5433
+ APP_DB_PORT=5434
++
++# OpenAI-compatible LLM endpoint. Gemini's free tier via Google AI Studio is the
++# default target. Verify the exact base URL and model name in Google AI Studio's
++# docs before use; the values below are examples and have not been verified.
++LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
++LLM_API_KEY=replace-with-your-google-ai-studio-api-key
++LLM_MODEL=gemini-2.5-flash
++# Minimum seconds between outgoing LLM request starts (0 disables spacing).
++LLM_MIN_INTERVAL_SECONDS=0
+diff --git a/llm/README.md b/llm/README.md
+index ea0cea7..1896cfa 100644
+--- a/llm/README.md
++++ b/llm/README.md
+@@ -1,4 +1,54 @@
+ # themisQL LLM layer
+ 
+-Reserved for the `LLMClient` interface, prompts and response cache (M1).
+-No LLM code is part of M0 and no provider credentials are configured yet.
++`themis_llm` implements the typed `LLMClient` interface, an
++`OpenAICompatibleLLMClient` for OpenAI-compatible chat-completions endpoints and
++an on-disk response cache. The default target is Google's free Gemini API via its
++OpenAI-compatible endpoint. No provider credentials or defaults are committed.
++
++## Configuration
++
++All configuration is read from the environment; `LLM_BASE_URL`, `LLM_API_KEY`
++and `LLM_MODEL` are required and have no hard-coded defaults.
++
++```bash
++# Example values for Gemini through Google AI Studio's OpenAI-compatible API.
++# Verify the exact base URL and model name in Google AI Studio's docs before
++# use; the values below are examples and have not been verified.
++LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
++LLM_API_KEY=replace-with-your-google-ai-studio-api-key
++LLM_MODEL=gemini-2.5-flash
++
++# Minimum seconds between outgoing request starts (0 disables the spacing).
++LLM_MIN_INTERVAL_SECONDS=0
++```
++
++`LLM_BASE_URL` is the prefix before `/chat/completions`; a trailing slash is
++accepted. The client also accepts an injected HTTP client, cache directory,
++clock and sleep function for tests.
++
++## Behavior
++
++- Temperature is fixed at `0`. Requests use chat completions with
++  `response_format: {"type": "json_schema", "json_schema": ...}` for
++  `{sql, tables_used, assumptions}`.
++- Assistant content is parsed as JSON and validated with Pydantic. Invalid
++  output gets exactly one reformat retry, then raises `LLMInvalidOutputError`
++  (a subclass of `LLMResponseError`).
++- HTTP 429 and 5xx responses retry with exponential backoff, or use the
++  `Retry-After` delay when present. Exhausted retries and non-retryable statuses
++  raise `LLMHTTPError`.
++- `LLM_MIN_INTERVAL_SECONDS` (or the constructor override) spaces outgoing
++  calls to respect free-tier rate limits.
++- Successful responses are cached atomically on disk under
++  `~/.cache/themisql/llm` by default (`THEMIS_LLM_CACHE_DIR` overrides). The
++  cache key is the SHA-256 of canonical JSON over system prompt, user prompt,
++  model, base URL host, temperature and output schema. Corrupt entries count as
++  misses.
++
++## Tests
++
++```bash
++uv run pytest llm/tests -q
++```
++
++Tests stub the HTTP client and never make live API calls or use real keys.
+diff --git a/pyproject.toml b/pyproject.toml
+index e616d17..7036637 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -9,7 +9,7 @@ dependencies = []
+ package = false
+ 
+ [tool.uv.workspace]
+-members = ["apps/api", "core", "seed"]
++members = ["apps/api", "core", "seed", "llm", "eval"]
+ 
+ [dependency-groups]
+ dev = [
+@@ -22,7 +22,14 @@ dev = [
+ ]
+ 
+ [tool.pytest.ini_options]
+-testpaths = ["apps/api/tests", "seed/tests", "tests"]
++testpaths = [
++  "apps/api/tests",
++  "core/tests",
++  "seed/tests",
++  "llm/tests",
++  "eval/tests",
++  "tests",
++]
+ pythonpath = ["tests/integration"]
+ addopts = "-ra --strict-markers"
+ markers = [
+@@ -32,11 +39,30 @@ markers = [
+ [tool.mypy]
+ python_version = "3.12"
+ strict = true
+-files = ["apps/api/src", "apps/api/tests", "core/src", "seed/src", "seed/tests", "tests"]
++files = [
++  "apps/api/src",
++  "apps/api/tests",
++  "core/src",
++  "core/tests",
++  "seed/src",
++  "seed/tests",
++  "llm/src",
++  "llm/tests",
++  "eval/src",
++  "eval/tests",
++  "tests",
++]
+ mypy_path = "tests/integration"
+ 
+ [[tool.mypy.overrides]]
+-module = ["faker", "faker.*", "testcontainers", "testcontainers.*"]
++module = [
++  "faker",
++  "faker.*",
++  "testcontainers",
++  "testcontainers.*",
++  "yaml",
++  "yaml.*",
++]
+ ignore_missing_imports = true
+ 
+ [tool.ruff]
+diff --git a/themis-ql-plan.md b/themis-ql-plan.md
+index d62dd68..e3024a2 100644
+--- a/themis-ql-plan.md
++++ b/themis-ql-plan.md
+@@ -127,12 +127,13 @@ Sample values and comments are data that end up in prompts, so they are length-l
+ 
+ ### 5.3 Database sandbox (infrastructure layer)
+ 
+-- Dedicated role: LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE. USAGE on the `analytics` schema and SELECT on its views only. Revoke PUBLIC defaults.
+-- Role-level settings: `statement_timeout` (about 10 s), `lock_timeout`, `idle_in_transaction_session_timeout`, `default_transaction_read_only = on`, `temp_file_limit`, a `work_mem` cap, and a connection limit.
+-- Per request: `BEGIN READ ONLY`, `SET LOCAL` timeouts, execute, always `ROLLBACK`. An app-side asyncio timeout with query cancellation is the backstop.
++- **The privilege model is the DB-side boundary.** Dedicated role: LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION, NOBYPASSRLS, NOINHERIT, CONNECTION LIMIT 10. Only CONNECT on the database, USAGE on the `analytics` schema, and SELECT on its views. Revoke PUBLIC defaults on the database, `public`, and both schemas; the raw `warehouse` schema is not reachable by the app role.
++- **Role-level GUCs are defense-in-depth defaults, not a tamper-proof sandbox.** `statement_timeout = 3s`, `lock_timeout = 1s`, `idle_in_transaction_session_timeout = 5s`, `default_transaction_read_only = on`, `temp_file_limit = 64MB`, `work_mem = 8MB`, `search_path = analytics, pg_catalog`. A session that can run arbitrary SQL can change session-settable defaults (for example `SET default_transaction_read_only = off` or `SET statement_timeout = 0`); only the missing privileges are authoritative.
++- Per request: `BEGIN READ ONLY`, `SET LOCAL` timeouts, execute, always `ROLLBACK`. The AST layer rejects `SET`, transaction commands and stacked statements; an app-side asyncio timeout with query cancellation is the backstop.
++- **Catalog reads cannot be fully revoked.** A normal PostgreSQL role can still read `pg_catalog` and `information_schema`; blocking those would break the server. Catalog-probing protection therefore belongs to the guardrail AST policy, not the database role.
+ - Expose curated **views** rather than raw tables: PII excluded, soft-deleted rows hidden. Some legacy naming is kept on purpose so the glossary has real work to do.
+ - Production deployments should point at a read replica.
+-- **Integration tests connect with the app role directly and attempt writes**, proving the DB refuses them even when the AST layer is bypassed.
++- **Integration tests connect with the app role directly and attempt writes**, including after running `SET default_transaction_read_only = off`, proving the privilege model refuses writes even when the AST layer is bypassed. Unmodified-session timeout tests prove `statement_timeout`; they do not claim the GUC defaults are tamper-proof.
+ 
+ ### 5.4 Cost inspector
+ 
+diff --git a/uv.lock b/uv.lock
+index 5fc3bb7..7153b14 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -6,6 +6,8 @@ requires-python = "==3.12.*"
+ members = [
+     "themis-api",
+     "themis-core",
++    "themis-eval",
++    "themis-llm",
+     "themis-seed",
+     "themisql-workspace",
+ ]
+@@ -723,6 +725,36 @@ name = "themis-core"
+ version = "0.1.0"
+ source = { editable = "core" }
+ 
++[[package]]
++name = "themis-eval"
++version = "0.1.0"
++source = { editable = "eval" }
++dependencies = [
++    { name = "pydantic" },
++    { name = "pyyaml" },
++]
++
++[package.metadata]
++requires-dist = [
++    { name = "pydantic", specifier = ">=2.9" },
++    { name = "pyyaml", specifier = ">=6.0" },
++]
++
++[[package]]
++name = "themis-llm"
++version = "0.1.0"
++source = { editable = "llm" }
++dependencies = [
++    { name = "httpx" },
++    { name = "pydantic" },
++]
++
++[package.metadata]
++requires-dist = [
++    { name = "httpx", specifier = ">=0.27" },
++    { name = "pydantic", specifier = ">=2.9" },
++]
++
+ [[package]]
+ name = "themis-seed"
+ version = "0.1.0"

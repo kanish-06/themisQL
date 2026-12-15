@@ -1,0 +1,323 @@
+cases:
+  - id: m1_products_count
+    split: dev
+    question: How many products are in the catalog?
+    gold_sql:
+      - |
+        SELECT count(*) AS product_count
+        FROM analytics.products;
+    tags: [single_table, aggregate]
+    difficulty: easy
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Single-table sanity case over analytics.products. The curated view already
+      excludes soft-deleted customers' dependencies and contains no PII, and
+      products have no test-account flag, so a plain count over the view is
+      complete and correct.
+    validation_status: unvalidated
+
+  - id: m1_recent_products_top5
+    split: dev
+    question: >-
+      List the five most recently launched products with their product id, SKU,
+      product name and launch date, newest first; break launch-date ties by
+      product_id ascending.
+    gold_sql:
+      - |
+        SELECT product_id, sku, product_name, launched_on
+        FROM analytics.products
+        ORDER BY launched_on DESC, product_id ASC
+        LIMIT 5;
+    tags: [single_table, top_n]
+    difficulty: medium
+    expected_behavior: answer
+    order_sensitive: true
+    numeric_tolerance: null
+    notes: >-
+      Single-table ordered top-N case and the only order_sensitive case. The
+      deterministic tie-breaker (product_id ASC after launched_on DESC) makes
+      row order part of the answer; otherwise tied launch dates could reorder
+      rows between gold and predicted SQL.
+    validation_status: unvalidated
+
+  - id: m1_orders_by_status
+    split: dev
+    question: >-
+      For each legacy order status code, how many orders are in the curated
+      orders view? Return status code and order count ordered by status code.
+    gold_sql:
+      - |
+        SELECT stat_cd, count(*) AS order_count
+        FROM analytics.orders
+        GROUP BY stat_cd
+        ORDER BY stat_cd;
+    tags: [single_table, aggregate]
+    difficulty: easy
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Single-table grouping over analytics.orders.stat_cd. The question asks
+      for all curated orders by stored legacy code (P/S/C/X), so no canonical
+      revenue filter is applied; analytics.orders already hides soft-deleted
+      customers while intentionally leaving test accounts visible.
+    validation_status: unvalidated
+
+  - id: m1_top_products_units
+    split: dev
+    question: >-
+      What are the top five products by units sold on completed or shipped
+      non-test orders? Return product name and total units, highest first,
+      breaking ties by product name then product_id ascending.
+    gold_sql:
+      - |
+        SELECT p.product_name,
+               SUM(oi.quantity) AS units_sold
+        FROM analytics.order_items AS oi
+        JOIN analytics.orders AS o ON o.order_id = oi.order_id
+        JOIN analytics.products AS p ON p.product_id = oi.product_id
+        WHERE o.stat_cd IN ('C', 'S') AND NOT o.is_test
+        GROUP BY p.product_id, p.product_name
+        ORDER BY units_sold DESC, p.product_name ASC, p.product_id ASC
+        LIMIT 5;
+    tags: [multi_join, top_n]
+    difficulty: medium
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Three-view join orders -> order_items -> products. Revenue-eligible
+      orders are only stat_cd C/S and non-test rows; the deterministic
+      tie-breaker (product_name ASC, then product_id ASC) makes top-5 selection
+      stable even though row order is not scored.
+    validation_status: unvalidated
+
+  - id: m1_products_per_department
+    split: dev
+    question: >-
+      How many products does each department offer? Return department and
+      product count ordered by department.
+    gold_sql:
+      - |
+        SELECT c.department, count(*) AS product_count
+        FROM analytics.products AS p
+        JOIN analytics.categories AS c ON c.category_id = p.category_id
+        GROUP BY c.department
+        ORDER BY c.department;
+    tags: [multi_join, aggregate]
+    difficulty: easy
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Two-view join products -> categories on the category_id foreign key.
+      Products belong to exactly one category, so the join neither duplicates
+      nor drops products, and the curated views already omit PII and hidden
+      soft-deleted dependencies.
+    validation_status: unvalidated
+
+  - id: m1_active_subscriptions_by_plan
+    split: dev
+    question: >-
+      Which five plans have the most active non-test subscriptions? Return plan
+      name and active subscription count, highest first, breaking ties by plan
+      name then plan_id ascending.
+    gold_sql:
+      - |
+        SELECT p.plan_name,
+               count(*) AS active_subscriptions
+        FROM analytics.subscriptions AS s
+        JOIN analytics.plans AS p ON p.plan_id = s.plan_id
+        WHERE s.stat_cd = 'A' AND NOT s.is_test
+        GROUP BY p.plan_id, p.plan_name
+        ORDER BY active_subscriptions DESC, p.plan_name ASC, p.plan_id ASC
+        LIMIT 5;
+    tags: [multi_join, top_n]
+    difficulty: medium
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Two-view join subscriptions -> plans. Subscription status uses legacy
+      stat_cd where A means active; test subscriptions are denormalized with
+      is_test and must be excluded. The deterministic order includes plan_name
+      and plan_id so top-5 membership is stable.
+    validation_status: unvalidated
+
+  - id: m1_refunds_by_country
+    split: dev
+    question: >-
+      What is the total refunded amount in dollars per customer country for
+      completed or shipped non-test orders? Return country code and refunded
+      dollars ordered by country code.
+    gold_sql:
+      - |
+        SELECT c.country_code,
+               SUM(r.amount_cents) / 100.0 AS refunded_dollars
+        FROM analytics.refunds AS r
+        JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+        JOIN analytics.orders AS o ON o.order_id = oi.order_id
+        JOIN analytics.customers AS c ON c.customer_id = o.customer_id
+        WHERE o.stat_cd IN ('C', 'S') AND NOT o.is_test
+        GROUP BY c.country_code
+        ORDER BY c.country_code;
+    tags: [multi_join, aggregate]
+    difficulty: medium
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Four-view join refunds -> order_items -> orders -> customers following
+      the foreign keys from refund to its order and customer. Each refund row
+      joins to one order item, so summing refund amount here does not duplicate
+      lines; integer cents are summed before dividing by 100.0, and only C/S
+      non-test orders are included.
+    validation_status: unvalidated
+
+  - id: m1_shipping_cost_by_carrier_us
+    split: dev
+    question: >-
+      What is the average shipping cost in dollars per carrier for orders to
+      customers in the US? Return carrier and average shipping cost ordered by
+      carrier.
+    gold_sql:
+      - |
+        SELECT sh.carrier,
+               AVG(sh.shipping_cost_cents) / 100.0 AS avg_shipping_dollars
+        FROM analytics.shipments AS sh
+        JOIN analytics.orders AS o ON o.order_id = sh.order_id
+        JOIN analytics.customers AS c ON c.customer_id = o.customer_id
+        WHERE c.country_code = 'US'
+        GROUP BY sh.carrier
+        ORDER BY sh.carrier;
+    tags: [multi_join, aggregate]
+    difficulty: medium
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Three-view join shipments -> orders -> customers. There is exactly one
+      shipment per order (orders.order_id is unique on shipments), so averaging
+      shipping_cost_cents per carrier does not fan out. Cost is stored in
+      integer cents and is converted only after AVG; country_code is filtered
+      on curated customers, which already hides soft deletes.
+    validation_status: unvalidated
+
+  - id: m1_merchandise_after_discount_cents_stat_cd
+    split: dev
+    question: >-
+      What was total merchandise value in dollars, after line discounts and
+      before refunds, for completed or shipped non-test orders?
+    gold_sql:
+      - |
+        SELECT SUM(oi.gross_amount_cents - oi.discount_cents) / 100.0
+                 AS merchandise_after_discount_dollars
+        FROM analytics.order_items AS oi
+        JOIN analytics.orders AS o ON o.order_id = oi.order_id
+        WHERE o.stat_cd IN ('C', 'S') AND NOT o.is_test;
+    tags: [trap_dependent, money_cents, stat_cd]
+    difficulty: medium
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Targets integer-cent money and legacy stat_cd. Amounts are summed as
+      integer cents and divided by 100.0 once, never rounded per row; only
+      orders with stat_cd in (C, S) count as revenue, excluding pending (P) and
+      cancelled (X) orders, and test accounts are excluded. The answer is one
+      scalar row from the line-level gross minus discount before refunds.
+    validation_status: unvalidated
+
+  - id: m1_nontest_customers_by_country
+    split: dev
+    question: >-
+      How many non-test customers are there in each country? Return country
+      code and customer count ordered by country code.
+    gold_sql:
+      - |
+        SELECT country_code, count(*) AS customer_count
+        FROM analytics.customers
+        WHERE NOT is_test
+        GROUP BY country_code
+        ORDER BY country_code;
+    tags: [trap_dependent, is_test]
+    difficulty: easy
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Targets is_test: the curated customers view intentionally keeps test
+      accounts visible, so customer metrics must explicitly filter is_test =
+      false. The view already hides soft-deleted customers, and grouping by
+      country_code with a deterministic ORDER BY yields one row per country.
+    validation_status: unvalidated
+
+  - id: m1_net_revenue_refund_fanout
+    split: dev
+    question: >-
+      What was net revenue in dollars for completed or shipped non-test orders,
+      after line discounts and all refunds?
+    gold_sql:
+      - |
+        WITH canonical_orders AS (
+          SELECT order_id
+          FROM analytics.orders
+          WHERE stat_cd IN ('C', 'S') AND NOT is_test
+        ),
+        item_totals AS (
+          SELECT COALESCE(SUM(oi.gross_amount_cents - oi.discount_cents), 0) AS amount_cents
+          FROM analytics.order_items AS oi
+          JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        ),
+        refund_totals AS (
+          SELECT COALESCE(SUM(r.amount_cents), 0) AS amount_cents
+          FROM analytics.refunds AS r
+          JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+          JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        )
+        SELECT (item_totals.amount_cents - refund_totals.amount_cents) / 100.0
+                 AS net_revenue_dollars
+        FROM item_totals CROSS JOIN refund_totals;
+    tags: [trap_dependent, refund_fanout, money_cents]
+    difficulty: hard
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Targets refund fan-out and canonical net revenue. Refunds are aggregated
+      separately per order_item_id path instead of joining refunds directly to
+      order_items before summing lines, because 571 curated items have multiple
+      partial refunds; a naive join would count those line amounts more than
+      once. Both CTEs restrict to the same C/S non-test canonical orders, money
+      stays in integer cents until the final / 100.0, and COALESCE keeps the
+      scalar valid if a side is empty.
+    validation_status: unvalidated
+
+  - id: m1_local_november_2024_orders
+    split: dev
+    question: >-
+      How many completed or shipped non-test orders have a local order date in
+      November 2024?
+    gold_sql:
+      - |
+        SELECT count(*) AS order_count
+        FROM analytics.orders
+        WHERE NOT is_test
+          AND stat_cd IN ('C', 'S')
+          AND order_date_local >= DATE '2024-11-01'
+          AND order_date_local < DATE '2024-12-01';
+    tags: [trap_dependent, utc_local_date]
+    difficulty: medium
+    expected_behavior: answer
+    order_sensitive: false
+    numeric_tolerance: null
+    notes: >-
+      Targets the UTC-versus-local date trap. November 2024 is a company
+      America/New_York calendar month, so the filter uses order_date_local with
+      a half-open date range; casting order_ts_utc to a UTC date would
+      misclassify the 18,866 curated orders whose UTC date differs from their
+      local date. Canonical revenue-eligible filters (stat_cd C/S, non-test)
+      are applied explicitly.
+    validation_status: unvalidated

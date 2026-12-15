@@ -127,12 +127,13 @@ Sample values and comments are data that end up in prompts, so they are length-l
 
 ### 5.3 Database sandbox (infrastructure layer)
 
-- Dedicated role: LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE. USAGE on the `analytics` schema and SELECT on its views only. Revoke PUBLIC defaults.
-- Role-level settings: `statement_timeout` (about 10 s), `lock_timeout`, `idle_in_transaction_session_timeout`, `default_transaction_read_only = on`, `temp_file_limit`, a `work_mem` cap, and a connection limit.
-- Per request: `BEGIN READ ONLY`, `SET LOCAL` timeouts, execute, always `ROLLBACK`. An app-side asyncio timeout with query cancellation is the backstop.
+- **The privilege model is the DB-side boundary.** Dedicated role: LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOREPLICATION, NOBYPASSRLS, NOINHERIT, CONNECTION LIMIT 10. Only CONNECT on the database, USAGE on the `analytics` schema, and SELECT on its views. Revoke PUBLIC defaults on the database, `public`, and both schemas; the raw `warehouse` schema is not reachable by the app role.
+- **Role-level GUCs are defense-in-depth defaults, not a tamper-proof sandbox.** `statement_timeout = 3s`, `lock_timeout = 1s`, `idle_in_transaction_session_timeout = 5s`, `default_transaction_read_only = on`, `temp_file_limit = 64MB`, `work_mem = 8MB`, `search_path = analytics, pg_catalog`. A session that can run arbitrary SQL can change session-settable defaults (for example `SET default_transaction_read_only = off` or `SET statement_timeout = 0`); only the missing privileges are authoritative.
+- Per request: `BEGIN READ ONLY`, `SET LOCAL` timeouts, execute, always `ROLLBACK`. The AST layer rejects `SET`, transaction commands and stacked statements; an app-side asyncio timeout with query cancellation is the backstop.
+- **Catalog reads cannot be fully revoked.** A normal PostgreSQL role can still read `pg_catalog` and `information_schema`; blocking those would break the server. Catalog-probing protection therefore belongs to the guardrail AST policy, not the database role.
 - Expose curated **views** rather than raw tables: PII excluded, soft-deleted rows hidden. Some legacy naming is kept on purpose so the glossary has real work to do.
 - Production deployments should point at a read replica.
-- **Integration tests connect with the app role directly and attempt writes**, proving the DB refuses them even when the AST layer is bypassed.
+- **Integration tests connect with the app role directly and attempt writes**, including after running `SET default_transaction_read_only = off`, proving the privilege model refuses writes even when the AST layer is bypassed. Unmodified-session timeout tests prove `statement_timeout`; they do not claim the GUC defaults are tamper-proof.
 
 ### 5.4 Cost inspector
 

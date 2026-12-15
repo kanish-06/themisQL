@@ -1,0 +1,112 @@
+# themisQL Progress
+
+_Updated 2026-12-15. Fresh-session handoff: no chat history is needed._
+
+## 1. Status
+
+**M0 Foundations is implemented and provisionally green.** **M1 Part A is implemented locally and green, stopped for review (uncommitted); the LLM provider is OpenAI-compatible with Gemini's free tier as the default target.** M1 Part B has not started. Existing M0 code is committed through `f0155c6`.
+
+### M1 Part A delivered (uncommitted)
+
+- **`themis_llm` (`llm/`):** typed `LLMClient` protocol plus `LLMRequest`/`LLMResponse` models and the fixed SQL JSON schema (`sql`, `tables_used`, `assumptions`). `OpenAICompatibleLLMClient` uses plain `httpx` against an OpenAI-compatible chat-completions endpoint (default target: Google Gemini free tier through Google AI Studio's OpenAI-compatible API), with temperature 0 and required `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (no defaults). It requests JSON-schema structured output, validates with Pydantic, performs one automatic reformat retry on invalid output, then raises `LLMInvalidOutputError`. HTTP 429/5xx responses retry with exponential backoff or `Retry-After`, and `LLM_MIN_INTERVAL_SECONDS` enforces a configurable minimum delay between request starts. On-disk cache is keyed by SHA-256 of canonical JSON over system prompt, user prompt, model, base URL host, temperature and output schema; writes are atomic; corrupt entries count as misses; default directory is `~/.cache/themisql/llm`, overridable by `THEMIS_LLM_CACHE_DIR` or injected `Path`. Gemini example values are documented in `llm/README.md` and `.env.example` as unverified placeholders. Unit tests use a fake client and a stub HTTP client only — no live API calls or real credentials.
+- **`themis_core.config`:** `SchemaMode` (`full_ddl`, future `pruned`) and frozen `PipelineConfig` with the C0 preset only (`full_ddl`, `False`, `False`, `False`). Any non-C0 setting raises `PipelineConfigNotImplementedError`; unknown modes raise `ValueError`.
+- **`themis_eval` (`eval/`):** Pydantic `EvalCase` schema and YAML loader (unique ids; `validation_status` defaults to `unvalidated`), `ResultSet`/`compare_results` comparator with strict and lenient modes, typed JSONL `CaseResult` records, and deterministic Markdown report grouped by split/tag/difficulty/verdict.
+- **Draft cases:** `eval/cases/m1_draft.yaml` has 12 answer-type `dev` cases, all `unvalidated`: 3 single-table, 5 multi-join, 4 trap-dependent (integer cents + `stat_cd`, `is_test`, refund fan-out, UTC vs local date). Exactly one case (`m1_recent_products_top5`) is `order_sensitive: true`; all top-N cases have deterministic tie-breakers and every case has trap/why-correct notes.
+- **Packaging:** `llm` and `eval` added as workspace packages (`themis-llm`, `themis-eval`), root pytest/mypy paths updated, `uv.lock` refreshed with `httpx` and `pyyaml` (`anthropic` removed). No Compose, backend, seed, infra, existing tests or CI files changed.
+
+### Checks that passed locally
+
+- `uv run ruff format --check .`
+- `uv run ruff check .`
+- `uv run mypy` (36 files)
+- `uv run pytest -m "not integration"` — **93 passed** (87 new tests: 10 config, 43 LLM, 34 eval, plus the prior 6; integration tests deselected)
+- `uv sync --locked --all-packages`
+- `docker-compose -f compose.yaml config --quiet` using a standalone Compose binary (no daemon)
+- Locked production sync (`uv sync --locked --no-dev --all-packages`) and imports of all three packages
+- Local PostgreSQL 16.2 (via `pgserver`, since Docker is absent here): `bootstrap.sh`, schema load, seed load, grants, golden aggregates, and all **7 integration test bodies** passed using a temporary non-Docker fixture; `/healthz` and `/readyz` returned HTTP 200.
+
+### Docker-only checks still pending
+
+The assistant's sandbox has no Docker CLI/socket and no passwordless sudo, so these are **not yet verified** (the user is running them):
+
+- Real stack boot: `docker compose up --build`
+- Real testcontainers run: `uv run pytest -m integration` — expect **7 passed**
+- GitHub Actions CI green (both quality and integration jobs)
+
+### Expected values
+
+- `SELECT count(*) FROM analytics.orders` -> **45964** (raw orders 50000; hidden for 562 soft-deleted customers: 4036).
+- Seed summary: 50,000 orders, 18,000 customers, 96,583 order items, 5,776 refunds, 6,000 subscriptions.
+- `/readyz` -> HTTP 200 with `{"status":"ok","databases":{"target_db":true,"app_db":true}}`.
+- All golden numbers live in `seed/golden_aggregates.json` and are documented in `seed/data_card.md`.
+
+## 2. Decisions and deviations from `themis-ql-plan.md`
+
+- **§5.3 correction applied (uncommitted):** the privilege model is the DB-side boundary. Role-level GUCs (`statement_timeout`, `default_transaction_read_only`, etc.) are session-settable defaults and defense in depth, not a tamper-proof sandbox. The privilege test runs `SET default_transaction_read_only = off` and still expects INSERT/UPDATE/DELETE/DROP/CREATE to fail with SQLSTATE `42501`. Catalog probes (`pg_catalog`/`information_schema`) cannot be revoked from a normal role without breaking PostgreSQL; that protection belongs to the future AST guardrail layer.
+- **Role settings:** `ask_readonly` has LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, NOREPLICATION, NOBYPASSRLS, CONNECTION LIMIT 10; only CONNECT on the database, USAGE on `analytics`, SELECT on its views. GUC defaults: `default_transaction_read_only=on`, `statement_timeout=3s`, `lock_timeout=1s`, `idle_in_transaction_session_timeout=5s`, `temp_file_limit=64MB`, `work_mem=8MB`, `search_path=analytics, pg_catalog`. PUBLIC defaults are revoked on the database, `public`, and both schemas. The password is injected from env; no secret is committed.
+- **Statement-timeout single source:** `ASK_READONLY_STATEMENT_TIMEOUT=3s` lives in `infra/target-db/role_settings.env`. `bootstrap.sh` passes it as a psql variable to `infra/target-db/sql/10_roles.sql`; `tests/integration/integration_support.py` reads the same file for the timeout test and settings assertion.
+- **Lifecycle:** `infra/target-db/bootstrap.sh` creates role and schemas only on fresh init (CREATE ROLE is intentionally not idempotent). The one-shot `seed` service runs every `up`, drops/recreates `warehouse` and `analytics`, COPYs rows, recreates views, reapplies `30_analytics_grants.sql`, and runs `ANALYZE`.
+- **Naming/layout:** project `themisQL`, Compose project `themisql`; workspace `themisql-workspace`; distributions/packages `themis-api`/`themis_api`, `themis-core`/`themis_core`, `themis-seed`/`themis_seed`. `compose.yaml` is at repo root (not `infra/`). Host ports: API 8000, target DB 5433, app DB 5434; bound to 127.0.0.1. `.env.example` has local-only defaults and Compose boots without `.env`.
+- **Images/services:** target `postgres:16.16-bookworm`; app `pgvector/pgvector:0.8.7-pg16-bookworm`; app-db initializer only enables `vector` (no app tables/migrations yet). API only exposes `/healthz` (liveness) and `/readyz` (SELECT 1 against both DBs with short timeouts). Seed uses a pinned deterministic generator; no binary `pg_dump` is committed.
+- **Seed v0 preset:** only `small`, seed `20240101`, fixed 2024-01-01..2024-12-31 local window, timezone `America/New_York`, 50k orders, 18k customers, 160 products, 12 categories, 6k subscriptions. Ten tables/views: `categories`, `products`, `customers`, `orders`, `order_items`, `refunds`, `plans`, `subscriptions`, `subscription_events`, `shipments`.
+- **Traps included and visible:** integer-cent money; legacy status codes (`orders.stat_cd` P/S/C/X, revenue only C/S; `subscriptions.stat_cd` A/P/C); `is_test` accounts remain visible in views and must be filtered (352 visible test customers, 921 visible test orders); soft-deleted customers and all dependent rows hidden from views (562 raw deleted customers, 4036 hidden orders; curated orders 45964); partial/multiple refunds (571 curated multi-refund items; refund cap is enforced by generator/unit test, not a cross-row DB constraint); UTC vs local date mismatch (18866 curated orders); deprecated `revenue_old_cents` exposed with comments but wrong; PII (email/name) exists only in raw `warehouse`, excluded from `analytics`.
+- **Deferred to seed v1:** merged customers (`merged_into`), multi-currency, promo codes, inventory, marketing/web events (large table), distractor tables, large preset and committed `pg_dump`.
+- **Determinism:** Faker 40.69.0 and NumPy 2.5.5 are pinned by `uv.lock`; `seed/tests/test_generator.py` asserts a committed SHA-256 digest, so the determinism test depends on the lock. `tzdata` is pinned for timezone stability. Changing those libraries requires reviewing the digest and golden aggregates.
+- **Test layout:** test dirs intentionally have no `__init__.py` (avoids duplicate `tests` package for mypy/pytest). Root pytest `pythonpath = ["tests/integration"]`; integration helper is `tests/integration/integration_support.py`. Temporary local validation used an ad-hoc fixture, not committed.
+- **LLM provider revision (supersedes the plan's Claude default):** the app uses an OpenAI-compatible chat-completions provider via plain `httpx`; Gemini's free tier through Google AI Studio's OpenAI-compatible endpoint is the default target. Required env vars are `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (no hard-coded defaults); `LLM_MIN_INTERVAL_SECONDS` optionally spaces calls. The example Gemini base URL and model in `llm/README.md` and `.env.example` have not been verified and must be checked against Google AI Studio's docs. Requests use temperature 0, JSON-schema `response_format` for `{sql, tables_used, assumptions}`, one reformat retry on invalid output (`LLMInvalidOutputError`), retries on 429/5xx with exponential backoff honoring `Retry-After` (`LLMHTTPError`), and a cache key containing the model and base URL host. The `anthropic` dependency was removed from `uv.lock`.
+- **M1 Part A comparator rule:** ints and integral `Decimal`s compare exactly; other numeric (`float`/non-integral `Decimal`) compare with inclusive relative tolerance `abs(a-b) <= tol * max(abs(a),abs(b))`, default `1e-6`, overridable per case. Booleans never match numbers; strings strip trailing whitespace only; date, naive timestamp and tz-aware timestamp are distinct kinds (aware compared as UTC instants). Columns match by value signature with injective mapping (joint row verification handles duplicate signatures); rows are multisets unless `order_sensitive`.
+
+## 3. How to run everything
+
+Prerequisites: Docker Engine + Compose v2, `uv`, Python 3.12 (uv can provision it). Run from repo root.
+
+```bash
+uv sync --all-packages                 # local dev/unit environment
+uv run pre-commit install              # optional local hooks
+docker compose up --build              # target-db + app-db + seed + api
+docker compose ps                      # target-db/app-db/api healthy; seed exited 0
+docker compose logs seed               # prints seed summary, no secrets
+curl http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:8000/readyz
+docker compose exec target-db psql -U ask_readonly -d themis_target \
+  -c "select count(*) from analytics.orders"   # 45964
+```
+
+Reset the stack (and re-run first-time DB bootstrap): `docker compose down -v`.
+Custom passwords/ports: copy `.env.example` to `.env`; URLs must URL-encode special characters if changed.
+
+Manual seed against a host-reachable target DB as owner/admin (not `ask_readonly`):
+
+```bash
+TARGET_DATABASE_URL='postgresql://themis_admin:themis_local_admin@127.0.0.1:5433/themis_target' \
+  uv run python -m themis_seed --preset small
+# Override grants file with THEMIS_ANALYTICS_GRANTS_SQL if not running from repo root.
+```
+
+Checks:
+
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy
+uv run pytest -m "not integration"       # unit tests, no Docker
+uv run pytest -m integration             # testcontainers; needs Docker daemon
+```
+
+CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and the integration suite in `integration` on `ubuntu-latest`. Local `uv run uvicorn themis_api.main:app --port 8000` needs `TARGET_DATABASE_URL` and `APP_DATABASE_URL` in the environment.
+
+## 4. Known gaps and risks (not fixed)
+
+- Compose boot, Dockerfiles, testcontainers fixture, and GitHub Actions have not been executed in the assistant sandbox; only static config and local-Postgres equivalents were checked. First real Docker run may expose container startup/mount/healthcheck issues.
+- DB-side security: role GUC defaults can be reset by any session that can run arbitrary SQL; catalog reads remain possible for the role. Executor-level `BEGIN READ ONLY`, `SET LOCAL`, AST rejection of `SET`/stacked statements, and app-side query cancellation are M2/M3 work, not built.
+- `/readyz` is only a bounded `SELECT 1`; no connection pooling, auth, rate limiting, or audit store yet. TestClient emits a non-failing Starlette/httpx deprecation warning in this environment.
+- Seed v0 does not include the v1 traps listed above. Refund caps are not enforced by a DB constraint. 18,866 of 45,964 curated orders (41%) differ between UTC date and local date because evening hours are weighted heavily; this is documented, not a bug, but adjust generator + golden if a lower rate is wanted.
+- Golden values/digest depend on pinned Faker/NumPy/tzdata behavior; lock upgrades need explicit review. Bootstrap is not idempotent on a reused volume.
+- CI actions use major-version tags (not SHA-pinned), and the testcontainer helper uses generic `DockerContainer` plus `exec` to run `bootstrap.sh`; verify the fixture on a real Docker host.
+- **M1 Part A is uncommitted and awaiting review.** Draft cases are structurally checked and marked `unvalidated`; their SQL has not yet been executed against the seeded DB (M1 Part B). The comparator, loader, result records and report generator are standalone modules not yet wired to a runner, and no `sqlglot`/`pglast` dependencies have been added.
+- **M1 Part A LLM tests do not call the network**, and `OpenAICompatibleLLMClient` has not been exercised against a live Gemini/OpenAI-compatible endpoint or real model output; the documented Gemini base URL and model name are unverified. Structured-output support and `Retry-After` behavior depend on the provider honoring the OpenAI-compatible request shape. Prompt templates and schema introspection are explicitly out of scope for this part.
+
+## 5. Next steps
+
+1. **Review M1 Part A (done, stopped here):** inspect `themis_llm`, `themis_core.config`, `themis_eval` (schema/loader/comparator/records/report), `eval/cases/m1_draft.yaml`, packaging/`uv.lock`; rerun `uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest -m "not integration"`.
+2. **M1 Part B (only after user confirms Compose/testcontainers/CI are green and Part A review):** executor, `/ask` endpoint, gold-SQL validation against the seeded DB, draft-case validation, and the first C0 baseline run/recorded number. No UI/cost gate/repair loop yet.
