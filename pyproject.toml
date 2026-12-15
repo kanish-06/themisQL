@@ -31,7 +31,7 @@ markers = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["apps/api/src", "apps/api/tests", "core/src", "seed/src"]
+files = ["apps/api/src", "apps/api/tests", "core/src", "seed/src", "seed/tests"]
 
 [[tool.mypy.overrides]]
 module = ["faker", "faker.*", "testcontainers", "testcontainers.*"]
