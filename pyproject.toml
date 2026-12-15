@@ -23,6 +23,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["apps/api/tests", "seed/tests", "tests"]
+pythonpath = ["tests/integration"]
 addopts = "-ra --strict-markers"
 markers = [
   "integration: requires a real PostgreSQL container (Docker)",
@@ -31,7 +32,8 @@ markers = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["apps/api/src", "apps/api/tests", "core/src", "seed/src", "seed/tests"]
+files = ["apps/api/src", "apps/api/tests", "core/src", "seed/src", "seed/tests", "tests"]
+mypy_path = "tests/integration"
 
 [[tool.mypy.overrides]]
 module = ["faker", "faker.*", "testcontainers", "testcontainers.*"]

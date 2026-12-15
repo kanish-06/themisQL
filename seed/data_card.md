@@ -155,8 +155,8 @@ schema comments as untrusted input.
 ## Golden aggregates
 
 `golden_aggregates.json` holds exact integer answers for named queries in
-`themis_seed.golden.GOLDEN_QUERIES`. Keys beginning with `raw_` are checked
-through the admin connection against `warehouse`; all other keys are checked as
+`themis_seed.golden.GOLDEN_QUERIES`. Queries that reference `warehouse.` are
+checked through the admin connection; all other queries are checked as
 `ask_readonly` through `analytics`. They cover row counts, soft-delete and test
 hiding, UTC/local date mismatches, multi-refund items, status counts, gross,
 discounts, refunds, net revenue, a fixed-month revenue cut, and active

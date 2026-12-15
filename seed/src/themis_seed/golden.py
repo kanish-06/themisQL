@@ -1,8 +1,8 @@
 """Named golden aggregate queries for the seeded target database.
 
-Keys starting with ``raw_`` run as the schema owner against ``warehouse``; every
-other key runs as ``ask_readonly`` against the curated ``analytics`` views. Each
-query returns exactly one integer.
+Queries that reference ``warehouse.`` run as the schema owner (only for raw
+counts/trap checks); every other query runs as ``ask_readonly`` against the
+curated ``analytics`` views. Each query returns exactly one integer.
 """
 
 GOLDEN_QUERIES: dict[str, str] = {
@@ -119,3 +119,8 @@ GOLDEN_QUERIES: dict[str, str] = {
         "WHERE s.stat_cd = 'A' AND NOT c.is_test"
     ),
 }
+
+
+def query_needs_admin(query: str) -> bool:
+    """Return True only for golden queries that touch the admin-only raw schema."""
+    return "warehouse." in query
