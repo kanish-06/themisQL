@@ -8,7 +8,9 @@ version = "0.1.0"
 description = "Pure themisQL core modules (executor, schema, schema-aware pipeline, future guardrails/cost/retrieval/presenter)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  "pglast>=8.9",
   "psycopg[binary]>=3.2",
+  "sqlglot>=30.40.0",
   "themis-llm",
 ]
 

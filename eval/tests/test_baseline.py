@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from themis_core.executor import ExecutionError, ExecutionResult
+from themis_core.guardrails import ValidatedSQL
 from themis_core.role_settings import StatementTimeout
 from themis_core.schema import SchemaColumn, SchemaSnapshot, SchemaView
 from themis_eval.baseline import (
@@ -18,6 +19,8 @@ from themis_llm import LLMRequest, LLMResponse
 DSN = "postgresql://test/db"
 GOLD_SQL = "SELECT count(*) FROM analytics.products"
 PREDICTED_SQL = "SELECT count(*) AS product_count FROM analytics.products"
+GOLD_VALIDATED_SQL = "SELECT COUNT(*) FROM analytics.products LIMIT 200"
+PREDICTED_VALIDATED_SQL = "SELECT COUNT(*) AS product_count FROM analytics.products LIMIT 200"
 
 
 class _FakeLLM:
@@ -86,13 +89,13 @@ def _executor_for(
 
     def execute(
         dsn: str,
-        sql: str,
+        sql: ValidatedSQL,
         *,
         max_rows: int,
         statement_timeout: StatementTimeout,
     ) -> ExecutionResult:
-        calls.append(sql)
-        if sql == GOLD_SQL:
+        calls.append(sql.sql)
+        if sql.sql == GOLD_VALIDATED_SQL:
             if isinstance(gold, Exception):
                 raise gold
             return gold
@@ -123,7 +126,7 @@ def test_run_baseline_marks_strict_match_and_records_provenance() -> None:
         execute=execute,
     )
 
-    assert calls == [GOLD_SQL, PREDICTED_SQL]
+    assert calls == [GOLD_VALIDATED_SQL, PREDICTED_VALIDATED_SQL]
     assert len(llm.requests) == 1
     assert run.results[0].verdict is Verdict.STRICT_MATCH
     assert run.results[0].strict_correct is True
@@ -226,7 +229,7 @@ def test_run_baseline_marks_missing_sql_as_mismatch() -> None:
         execute=execute,
     )
 
-    assert calls == [GOLD_SQL]
+    assert calls == [GOLD_VALIDATED_SQL]
     assert run.results[0].verdict is Verdict.MISMATCH
     assert run.results[0].error == "LLM returned no SQL"
     assert run.summary.valid_sql == 0

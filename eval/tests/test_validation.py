@@ -5,6 +5,8 @@ from typing import Any
 
 import pytest
 from themis_core.executor import ExecutionError, ExecutionResult
+from themis_core.guardrails import ValidatedSQL
+from themis_core.schema import SchemaColumn, SchemaSnapshot, SchemaView
 from themis_eval.models import EvalCase, ValidationStatus
 from themis_eval.validation import (
     update_validation_statuses,
@@ -14,6 +16,18 @@ from themis_eval.validation import (
 )
 
 DSN = "postgresql://test/db"
+
+
+def _snapshot() -> SchemaSnapshot:
+    return SchemaSnapshot(
+        views=(
+            SchemaView(
+                name="products",
+                comment=None,
+                columns=(SchemaColumn("product_id", "integer", True, None),),
+            ),
+        )
+    )
 
 
 def _case(
@@ -51,12 +65,12 @@ def _scripted_executor(
 
     def execute(
         dsn: str,
-        sql: str,
+        sql: ValidatedSQL,
         *,
         max_rows: int,
         statement_timeout: Any,
     ) -> ExecutionResult:
-        calls.append((dsn, sql, max_rows))
+        calls.append((dsn, sql.sql, max_rows))
         output = outputs[len(calls) - 1]
         if isinstance(output, Exception):
             raise output
@@ -68,21 +82,25 @@ def _scripted_executor(
 def test_validate_case_executes_each_gold_sql_twice_and_marks_validated() -> None:
     execute, calls = _scripted_executor([_result(((160,),)), _result(((160,),))])
 
-    outcome = validate_case(_case(), target_database_url=DSN, execute=execute)
+    outcome = validate_case(
+        _case(), target_database_url=DSN, execute=execute, schema_snapshot=_snapshot()
+    )
 
     assert outcome.status is ValidationStatus.VALIDATED
     assert outcome.is_valid
     assert outcome.gold_sql_count == 1
     assert calls == [
-        (DSN, "SELECT count(*) FROM analytics.products", 10_000),
-        (DSN, "SELECT count(*) FROM analytics.products", 10_000),
+        (DSN, "SELECT COUNT(*) FROM analytics.products LIMIT 10000", 10_000),
+        (DSN, "SELECT COUNT(*) FROM analytics.products LIMIT 10000", 10_000),
     ]
 
 
 def test_validate_case_requires_identical_strict_results() -> None:
     execute, _ = _scripted_executor([_result(((160,),)), _result(((161,),))])
 
-    outcome = validate_case(_case(), target_database_url=DSN, execute=execute)
+    outcome = validate_case(
+        _case(), target_database_url=DSN, execute=execute, schema_snapshot=_snapshot()
+    )
 
     assert outcome.status is ValidationStatus.INVALID
     assert "different results" in outcome.message
@@ -102,16 +120,24 @@ def test_validate_case_checks_every_gold_statement() -> None:
         _case(gold_sql=["SELECT 1", "SELECT 2"]),
         target_database_url=DSN,
         execute=execute,
+        schema_snapshot=_snapshot(),
     )
 
     assert outcome.status is ValidationStatus.VALIDATED
-    assert [call[1] for call in calls] == ["SELECT 1", "SELECT 1", "SELECT 2", "SELECT 2"]
+    assert [call[1] for call in calls] == [
+        "SELECT 1 LIMIT 10000",
+        "SELECT 1 LIMIT 10000",
+        "SELECT 2 LIMIT 10000",
+        "SELECT 2 LIMIT 10000",
+    ]
 
 
 def test_validate_case_reports_execution_failures() -> None:
     execute, _ = _scripted_executor([ExecutionError("relation does not exist")])
 
-    outcome = validate_case(_case(), target_database_url=DSN, execute=execute)
+    outcome = validate_case(
+        _case(), target_database_url=DSN, execute=execute, schema_snapshot=_snapshot()
+    )
 
     assert outcome.status is ValidationStatus.INVALID
     assert "first run failed" in outcome.message
@@ -128,7 +154,9 @@ def test_validate_case_rejects_truncated_results() -> None:
     )
     execute, _ = _scripted_executor([truncated])
 
-    outcome = validate_case(_case(), target_database_url=DSN, execute=execute)
+    outcome = validate_case(
+        _case(), target_database_url=DSN, execute=execute, schema_snapshot=_snapshot()
+    )
 
     assert outcome.status is ValidationStatus.INVALID
     assert "truncated" in outcome.message
@@ -143,8 +171,11 @@ def test_validate_case_honors_order_sensitivity() -> None:
         _case(order_sensitive=False),
         target_database_url=DSN,
         execute=unordered_execute,
+        schema_snapshot=_snapshot(),
     )
-    ordered = validate_case(ordered_case, target_database_url=DSN, execute=ordered_execute)
+    ordered = validate_case(
+        ordered_case, target_database_url=DSN, execute=ordered_execute, schema_snapshot=_snapshot()
+    )
 
     assert unordered.status is ValidationStatus.VALIDATED
     assert ordered.status is ValidationStatus.INVALID
@@ -161,7 +192,9 @@ def test_validate_cases_and_status_mapping_preserve_order() -> None:
     )
     cases = [_case(case_id="a"), _case(case_id="b")]
 
-    outcomes = validate_cases(cases, target_database_url=DSN, execute=execute)
+    outcomes = validate_cases(
+        cases, target_database_url=DSN, execute=execute, schema_snapshot=_snapshot()
+    )
 
     assert [outcome.case_id for outcome in outcomes] == ["a", "b"]
     assert validation_statuses(outcomes) == {
@@ -240,3 +273,34 @@ def test_update_validation_statuses_rejects_unknown_and_missing_keys(
     )
     with pytest.raises(ValueError, match="without a validation_status line"):
         update_validation_statuses(no_status, {"alpha": ValidationStatus.VALIDATED})
+
+
+def test_validation_uses_validation_row_cap_for_limit_injection() -> None:
+    execute, calls = _scripted_executor([_result(((160,),)), _result(((160,),))])
+
+    outcome = validate_case(
+        _case(),
+        target_database_url=DSN,
+        execute=execute,
+        max_rows=50,
+        schema_snapshot=_snapshot(),
+    )
+
+    assert outcome.status is ValidationStatus.VALIDATED
+    assert calls[0][1].endswith("LIMIT 50")
+    assert calls[0][2] == 50
+
+
+def test_validation_rejects_gold_sql_failing_guardrails_without_executing() -> None:
+    execute, calls = _scripted_executor([_result(((1,),))])
+
+    outcome = validate_case(
+        _case(gold_sql=["DELETE FROM analytics.products"]),
+        target_database_url=DSN,
+        execute=execute,
+        schema_snapshot=_snapshot(),
+    )
+
+    assert outcome.status is ValidationStatus.INVALID
+    assert "rejected by guardrails" in outcome.message
+    assert calls == []

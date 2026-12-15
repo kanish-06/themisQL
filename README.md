@@ -9,8 +9,11 @@ This repository has completed **M0 (Foundations)** and **M1 (walking skeleton
 plus eval v0)**: a bootable local stack, a populated and documented target
 database, a hardened read-only role, the C0 full-DDL `POST /ask` path, and an
 execution-based eval harness with validated gold SQL and a recorded C0 baseline.
-It still has **no** AST guardrail engine, glossary, repair loop, cost gate or
-frontend; those start at M2.
+M2 guardrails (Steps 1–5) are implemented locally: the pure AST guardrail
+engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor and wired
+C0/`/ask` provenance. The 150-case adversarial corpus, property fuzzing and
+expanded sandbox integration tests remain in progress; no glossary, repair loop,
+cost gate or frontend exists yet.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -76,7 +79,7 @@ uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
 ```text
 apps/api/   FastAPI app (/healthz, /readyz, C0 /ask) and themis-ask CLI
 apps/web/   reserved for the Next.js frontend (M7)
-core/       C0 executor, schema introspection, pipeline; guardrails/cost later
+core/       AST guardrails, hardened executor, schema introspection, C0 pipeline
 llm/        OpenAI-compatible LLMClient, prompts, response cache
 semantic/   glossary.yaml, tables.yaml, examples.yaml (M5)
 seed/       deterministic generator, loader, schema/views, data card, golden aggregates
@@ -136,13 +139,14 @@ SQL. The integration test
 `tests/integration/test_readonly_privileges.py` demonstrates this directly: as
 `ask_readonly` it runs `SET default_transaction_read_only = off`, then attempts
 INSERT, UPDATE, DELETE, DROP and CREATE, and asserts every one still fails with
-`insufficient_privilege`. The defaults are defense in depth; the M1 executor
-additionally uses `BEGIN READ ONLY`, `SET LOCAL statement_timeout` and
-`ROLLBACK`. The AST layer (M2) will reject `SET`, stacked statements, catalog
-probing and unsafe SQL; until then the executor and `/ask` are localhost-only.
-A normal PostgreSQL role cannot be denied reads of
-`pg_catalog`/`information_schema` without breaking the server, so catalog
-blocking belongs to the guardrail layer.
+`insufficient_privilege`. The defaults are defense in depth; the hardened
+executor additionally uses `BEGIN READ ONLY`, `SET LOCAL statement_timeout`,
+`ROLLBACK` and an app-side cancellation watchdog, and accepts only
+`ValidatedSQL` minted by the AST guardrail engine. The guardrail engine rejects
+`SET`, stacked statements, writable CTEs, catalog probing, PII columns and
+forbidden functions, and serializes only the rewritten AST. A normal PostgreSQL
+role cannot be denied reads of `pg_catalog`/`information_schema` without
+breaking the server, so catalog blocking belongs to the guardrail layer.
 
 ## Current scope notes
 
@@ -150,7 +154,8 @@ blocking belongs to the guardrail layer.
 - `seed` supports one `small` preset. No `pg_dump` binary is committed; the
   generator is the source of truth. Deferred seed v1 traps are listed in
   `seed/data_card.md`.
-- C0 executes model-generated SQL verbatim through a read-only transaction. The
-  AST guardrail, LIMIT injection, cost gate, glossary, repair loop and audit
+- C0 executes only guardrail-validated, AST-serialized SQL with injected/clamped
+  LIMIT. The adversarial corpus/fuzzing and expanded sandbox integration tests
+  (M2 Steps 6–8) are pending, and the cost gate, glossary, repair loop and audit
   store do not exist yet; do not expose `/ask` beyond localhost.
 - `.env.example` values and the Compose defaults are for local development only.

@@ -1,46 +1,61 @@
 # themisQL core
 
-`themis_core` holds the deterministic modules around the untrusted SQL generator.
-M1 Part B adds the minimal local query path; the AST guardrail engine, cost
-inspector, retrieval and presenter are later milestones.
+`themis_core` holds the deterministic modules around the untrusted SQL generator:
+the pure AST guardrail engine, hardened read-only executor, schema introspection
+and C0 pipeline. Cost inspection, retrieval and presenter are later milestones.
 
 ## Modules
 
+- **`guardrails/`** — pure AST engine (no network/DB I/O): sqlglot Postgres
+  parsing, pglast statement count/type cross-check, root/forbidden-node checks,
+  function allowlist + `generate_series` cost flag, CTE-aware relations/PII
+  policy, advisory schema qualification, outermost LIMIT injection/clamping,
+  AST-only serialization, post-serialization pglast check, `GuardrailReport`
+  and unforgeable `ValidatedSQL` minted by `validate_sql`.
 - **`config.py`** — `PipelineConfig` and the only implemented preset, C0
   (`full_ddl`, no glossary, no repair, no cost gate).
 - **`role_settings.py`** — loads and validates the single
   `ASK_READONLY_STATEMENT_TIMEOUT` constant. Resolution order: explicit value →
   environment → `THEMIS_ROLE_SETTINGS_FILE` → repo copy of
   `infra/target-db/role_settings.env`.
-- **`executor.py`** — `execute_readonly(dsn, sql, max_rows=..., ...)`. Connects
-  to `target_db`, runs explicit `BEGIN READ ONLY`, applies
-  `SET LOCAL statement_timeout`, fetches `max_rows + 1` rows to detect
-  truncation, and always executes `ROLLBACK`/closes in `finally`.
+- **`executor.py`** — `execute_readonly(dsn, validated_sql, max_rows=..., ...)`.
+  Accepts only `ValidatedSQL`, connects to `target_db`, runs explicit
+  `BEGIN READ ONLY`, applies `SET LOCAL statement_timeout`, fetches `max_rows + 1`
+  rows to detect truncation, always executes `ROLLBACK`/closes in `finally`, and
+  uses an app-side cancellation watchdog as a timeout backstop.
 - **`schema.py`** — introspects the curated `analytics` views and columns
   (names, types, comments) from `pg_catalog`, renders deterministic synthetic
   full DDL for C0, and exposes a SHA-256 schema fingerprint.
-- **`pipeline.py`** — `run_c0(...)`: full DDL → `LLMClient.generate` → executor,
-  returning SQL, rows, truncation, latencies, schema/prompt hashes and
-  provenance. Used by both `POST /ask` and the future eval baseline runner.
+- **`pipeline.py`** — `run_c0(...)`: full DDL → `LLMClient.generate` → guardrail
+  validation/rewrite → executor, returning validated SQL, rows, truncation,
+  latencies, schema/prompt hashes, guardrail report and policy rejection details.
+  Used by both `POST /ask` and the eval baseline runner.
 
-## Safety: unsafe beyond localhost
+## Safety boundary
 
-`executor.py` and `pipeline.py` are **UNSAFE BEYOND LOCALHOST** in M1. Generated
-SQL is executed without parsing, AST policy, allow-listing, LIMIT rewriting or
-catalog blocking. The only real boundary is the `ask_readonly` database role plus
-the localhost-only development stack. Do not expose `/ask` to a network until M2.
+Only `ValidatedSQL` produced by `validate_sql` reaches the executor; raw model
+SQL is never executed. The guardrail engine rejects non-SELECT/stacked/catalog/
+PII/forbidden-function SQL and serializes the final LIMIT-rewritten AST, with
+pglast verifying both the parse cross-check and final output. The `ask_readonly`
+PostgreSQL role remains the authoritative DB-side boundary, and the M2 corpus,
+property fuzzing and expanded sandbox integration tests are tracked separately.
 
 ## Example
 
 ```python
 from themis_core.executor import execute_readonly
+from themis_core.guardrails import validate_sql
+from themis_core.schema import introspect_analytics
 
-result = execute_readonly(
-    "postgresql://ask_readonly:...@127.0.0.1:5433/themis_target",
+dsn = "postgresql://ask_readonly:...@127.0.0.1:5433/themis_target"
+snapshot = introspect_analytics(dsn)
+validated = validate_sql(
     "SELECT count(*) FROM analytics.orders",
+    snapshot,
     max_rows=10,
 )
-print(result.rows, result.truncated)
+result = execute_readonly(dsn, validated, max_rows=10)
+print(result.rows, result.truncated, validated.report.to_dict())
 ```
 
 ## Checks

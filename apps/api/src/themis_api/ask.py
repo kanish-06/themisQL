@@ -1,8 +1,7 @@
 """``POST /ask`` request/response models and the C0 endpoint pipeline.
 
-**UNSAFE BEYOND LOCALHOST.** The generated SQL is executed without an AST
-guardrail until M2; the only boundary is the ``ask_readonly`` role plus the
-localhost-only development stack.
+Generated SQL passes through the pure AST guardrail engine before execution;
+only the AST-serialized, LIMIT-rewritten SQL reaches the read-only executor.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from themis_core.executor import ExecutionError
+from themis_core.guardrails import GuardrailRejection
 from themis_core.pipeline import PipelineResult, PipelineStatus, run_c0
 from themis_core.schema import SchemaIntrospectionError
 from themis_llm import (
@@ -26,7 +26,7 @@ from themis_llm import (
 )
 
 C0Runner = Callable[..., PipelineResult]
-EXECUTOR_SAFETY = "unsafe_pre_m2_localhost_only"
+EXECUTOR_SAFETY = "ast_guardrail_validated_readonly"
 ROW_ENCODING = "decimal_as_string_dates_iso8601"
 
 
@@ -57,6 +57,7 @@ class Provenance(BaseModel):
     base_url_host: str
     statement_timeout: str
     max_rows: int
+    guardrail_report: dict[str, Any] | None = None
     row_encoding: str = ROW_ENCODING
     executor_safety: str = EXECUTOR_SAFETY
 
@@ -146,6 +147,12 @@ def run_ask(
             http_status=503,
             code="schema_unavailable",
         ) from exc
+    except GuardrailRejection as exc:
+        raise AskError(
+            f"SQL rejected by guardrail policy: {exc.message}",
+            http_status=400,
+            code=exc.code.value,
+        ) from exc
     except ExecutionError as exc:
         if exc.timed_out:
             raise AskError(
@@ -173,6 +180,9 @@ def _to_response(result: PipelineResult) -> AskResponse:
         base_url_host=result.base_url_host,
         statement_timeout=result.statement_timeout,
         max_rows=result.max_rows,
+        guardrail_report=(
+            result.guardrail_report.to_dict() if result.guardrail_report is not None else None
+        ),
     )
     return AskResponse(
         status=result.status,
@@ -187,6 +197,8 @@ def _to_response(result: PipelineResult) -> AskResponse:
         latency_ms=result.total_latency_ms,
         llm_latency_ms=result.llm_latency_ms,
         execution_latency_ms=result.execution_latency_ms,
+        error=result.error,
+        error_code=result.error_code,
         provenance=provenance,
     )
 

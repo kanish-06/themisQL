@@ -9,7 +9,7 @@ guardrail engine, state machine, audit store and frontend are later milestones.
 | --- | --- |
 | `GET /healthz` | Liveness only; needs no database or LLM configuration. |
 | `GET /readyz` | Bounded `SELECT 1` against `target_db` and `app_db`. |
-| `POST /ask` | Runs the C0 pipeline: full DDL → OpenAI-compatible LLM → minimal executor. |
+| `POST /ask` | Runs the C0 pipeline: full DDL → OpenAI-compatible LLM → AST guardrails → hardened executor. |
 
 `POST /ask` request:
 
@@ -20,8 +20,11 @@ guardrail engine, state machine, audit store and frontend are later milestones.
 The response includes `status`, generated `sql`, `tables_used`, `assumptions`,
 `columns`, `rows`, `row_count`, `truncated`, total/LLM/execution latency, and
 provenance (`config`, schema fingerprint, prompt hash, model, base URL host,
-statement timeout, row cap, encoding, executor safety). `Decimal` cells are
-encoded as strings and dates/timestamps as ISO-8601.
+statement timeout, row cap, `guardrail_report` with checks/rewrites/warnings,
+encoding, executor safety). `Decimal` cells are encoded as strings and
+dates/timestamps as ISO-8601. Guardrail policy rejections return a structured
+HTTP 200 terminal body with `status: "rejected_unsafe"`, `error_code`, `error`
+and provenance `guardrail_report`.
 
 ## Configuration
 
@@ -50,11 +53,14 @@ uv run themis-ask "How many products are in the catalog?"
 uv run themis-ask --local "How many products are in the catalog?"
 ```
 
-## Safety: unsafe beyond localhost
+## Safety boundary
 
-M1 executes model-generated SQL without an AST guardrail. `POST /ask` and
-`themis-ask --local` are local-development surfaces only; do not expose them
-until M2 adds parsing, policy, LIMIT rewriting and catalog protection.
+Generated SQL must pass the pure AST guardrail engine (`validate_sql`) before
+the executor accepts it as `ValidatedSQL`; only AST-serialized, LIMIT-rewritten
+SQL executes. The `ask_readonly` role remains the authoritative DB-side
+boundary. M2 steps 1–5 are implemented; the adversarial corpus, property fuzzing
+and expanded sandbox integration tests are still in progress, so keep `/ask`
+local until the M2 checkpoint is complete.
 
 ## Run and test
 

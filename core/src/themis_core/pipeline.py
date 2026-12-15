@@ -1,8 +1,8 @@
-"""Shared C0 single-shot pipeline: full DDL -> LLM -> minimal executor.
+"""Shared C0 single-shot pipeline: full DDL -> LLM -> guardrails -> executor.
 
 This is the production path used by ``POST /ask`` and by the evaluation runner.
-It is **UNSAFE BEYOND LOCALHOST** until M2 because the generated SQL is executed
-without any AST validation, LIMIT rewriting or catalog policy.
+Candidate SQL must pass the pure AST guardrail engine before the hardened
+executor runs the AST-serialized, LIMIT-rewritten SQL.
 """
 
 from __future__ import annotations
@@ -23,6 +23,12 @@ from themis_core.executor import (
     ExecutionResult,
     execute_readonly,
 )
+from themis_core.guardrails import (
+    GuardrailRejection,
+    GuardrailReport,
+    ValidatedSQL,
+    validate_sql,
+)
 from themis_core.role_settings import StatementTimeout, load_statement_timeout
 from themis_core.schema import (
     SchemaSnapshot,
@@ -39,6 +45,7 @@ class PipelineStatus(StrEnum):
 
     ANSWERED = "answered"
     NEEDS_CLARIFICATION = "needs_clarification"
+    REJECTED_UNSAFE = "rejected_unsafe"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +71,10 @@ class PipelineResult:
     config: PipelineConfig
     statement_timeout: str
     max_rows: int
+    validated_sql: str | None = None
+    guardrail_report: GuardrailReport | None = None
+    error: str | None = None
+    error_code: str | None = None
 
 
 def run_c0(
@@ -76,11 +87,12 @@ def run_c0(
     schema_snapshot: SchemaSnapshot | None = None,
     execute: ExecuteReadOnly | None = None,
 ) -> PipelineResult:
-    """Run the C0 baseline for one question.
+    """Run the C0 baseline for one question through the guardrail engine.
 
-    **UNSAFE BEYOND LOCALHOST:** ``llm_client`` output is executed verbatim by the
-    minimal executor. No AST guardrail exists until M2. The evaluation runner may
-    pass a prebuilt ``schema_snapshot`` so it introspects once per run.
+    The LLM's candidate SQL is validated and rewritten purely in memory; only the
+    resulting ``ValidatedSQL`` reaches the executor. Policy rejections return a
+    ``REJECTED_UNSAFE`` result with a structured error, code and report. The
+    evaluation runner may pass a prebuilt ``schema_snapshot``.
     """
 
     if not question.strip():
@@ -107,7 +119,6 @@ def run_c0(
 
     common: dict[str, Any] = {
         "question": question,
-        "sql": response.sql,
         "tables_used": tuple(response.tables_used),
         "assumptions": tuple(response.assumptions),
         "llm_latency_ms": llm_latency_ms,
@@ -123,6 +134,30 @@ def run_c0(
     if response.sql is None:
         return PipelineResult(
             status=PipelineStatus.NEEDS_CLARIFICATION,
+            sql=None,
+            columns=(),
+            rows=(),
+            truncated=False,
+            row_count=0,
+            execution_latency_ms=None,
+            total_latency_ms=(time.perf_counter() - started) * 1000.0,
+            **common,
+        )
+
+    try:
+        validated: ValidatedSQL = validate_sql(
+            response.sql,
+            snapshot,
+            max_rows=max_rows,
+        )
+    except GuardrailRejection as exc:
+        return PipelineResult(
+            status=PipelineStatus.REJECTED_UNSAFE,
+            sql=response.sql,
+            validated_sql=None,
+            guardrail_report=exc.report,
+            error=exc.message,
+            error_code=exc.code.value,
             columns=(),
             rows=(),
             truncated=False,
@@ -135,13 +170,18 @@ def run_c0(
     executor = execute if execute is not None else execute_readonly
     execution = executor(
         target_database_url,
-        response.sql,
+        validated,
         max_rows=max_rows,
         statement_timeout=timeout,
     )
 
     return PipelineResult(
         status=PipelineStatus.ANSWERED,
+        sql=validated.sql,
+        validated_sql=validated.sql,
+        guardrail_report=validated.report,
+        error=None,
+        error_code=None,
         columns=execution.columns,
         rows=execution.rows,
         truncated=execution.truncated,

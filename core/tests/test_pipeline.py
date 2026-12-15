@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 from themis_core.executor import ExecutionResult
+from themis_core.guardrails import ValidatedSQL
 from themis_core.pipeline import PipelineStatus, run_c0
 from themis_core.role_settings import StatementTimeout
 from themis_core.schema import (
@@ -30,7 +31,7 @@ class _FakeLLM:
 @dataclass
 class _Executor:
     result: ExecutionResult
-    calls: list[tuple[str, str, int, StatementTimeout]]
+    calls: list[tuple[str, ValidatedSQL, int, StatementTimeout]]
 
     def __init__(self, result: ExecutionResult) -> None:
         self.result = result
@@ -39,7 +40,7 @@ class _Executor:
     def __call__(
         self,
         dsn: str,
-        sql: str,
+        sql: ValidatedSQL,
         *,
         max_rows: int,
         statement_timeout: StatementTimeout,
@@ -99,7 +100,10 @@ def test_run_c0_executes_generated_sql_and_records_provenance() -> None:
     )
 
     assert result.status is PipelineStatus.ANSWERED
-    assert result.sql == response.sql
+    assert result.sql == "SELECT COUNT(*) FROM analytics.products LIMIT 50"
+    assert result.validated_sql == result.sql
+    assert result.guardrail_report is not None
+    assert result.guardrail_report.effective_limit == 50
     assert result.rows == ((160,),)
     assert result.row_count == 1
     assert result.truncated is False
@@ -112,7 +116,13 @@ def test_run_c0_executes_generated_sql_and_records_provenance() -> None:
     assert len(result.prompt_hash) == 64
     assert len(llm.requests) == 1
     assert "How many products are there?" in llm.requests[0].user_prompt
-    assert executor.calls == [("postgresql://test/db", response.sql, 50, timeout)]
+    assert len(executor.calls) == 1
+    dsn, validated, max_rows, used_timeout = executor.calls[0]
+    assert dsn == "postgresql://test/db"
+    assert isinstance(validated, ValidatedSQL)
+    assert validated.sql == result.sql
+    assert max_rows == 50
+    assert used_timeout == timeout
 
 
 def test_run_c0_returns_clarification_without_executing() -> None:
@@ -161,3 +171,57 @@ def test_empty_question_is_rejected() -> None:
             llm_client=_FakeLLM(LLMResponse(sql=None, tables_used=[], assumptions=[])),
             schema_snapshot=_snapshot(),
         )
+
+
+def test_run_c0_rejects_unsafe_sql_without_executing() -> None:
+    response = LLMResponse(
+        sql="DELETE FROM analytics.products",
+        tables_used=[],
+        assumptions=[],
+    )
+    executor = _Executor(_execution())
+    schema = _snapshot()
+
+    result = run_c0(
+        "Delete all products",
+        target_database_url="postgresql://test/db",
+        llm_client=_FakeLLM(response),
+        max_rows=50,
+        statement_timeout=StatementTimeout(raw="3s", seconds=3.0),
+        schema_snapshot=schema,
+        execute=executor,
+    )
+
+    assert result.status is PipelineStatus.REJECTED_UNSAFE
+    assert result.validated_sql is None
+    assert result.sql == response.sql
+    assert result.error_code == "forbidden_statement"
+    assert result.error is not None and "SELECT" in result.error
+    assert result.guardrail_report is not None
+    assert any(check.status.value == "fail" for check in result.guardrail_report.checks)
+    assert result.rows == ()
+    assert result.execution_latency_ms is None
+    assert executor.calls == []
+
+
+def test_run_c0_rejects_unknown_identifier_before_execution() -> None:
+    response = LLMResponse(
+        sql="SELECT nonexistent FROM analytics.products",
+        tables_used=[],
+        assumptions=[],
+    )
+    executor = _Executor(_execution())
+    schema = _snapshot()
+
+    result = run_c0(
+        "Show missing column",
+        target_database_url="postgresql://test/db",
+        llm_client=_FakeLLM(response),
+        statement_timeout=StatementTimeout(raw="3s", seconds=3.0),
+        schema_snapshot=schema,
+        execute=executor,
+    )
+
+    assert result.status is PipelineStatus.REJECTED_UNSAFE
+    assert result.error_code == "unknown_identifier"
+    assert executor.calls == []

@@ -1,9 +1,4 @@
-"""themisQL core modules: executor, schema introspection and the C0 pipeline.
-
-The executor and pipeline are **UNSAFE BEYOND LOCALHOST** until M2 adds the AST
-guardrail engine. Guardrails, cost inspection, retrieval and presentation remain
-future milestones.
-"""
+"""themisQL core modules: guardrails, executor, schema introspection and C0 pipeline."""
 
 from themis_core.config import (
     C0_CONFIG,
@@ -16,6 +11,17 @@ from themis_core.executor import (
     ExecutionError,
     ExecutionResult,
     execute_readonly,
+)
+from themis_core.guardrails import (
+    CheckStatus,
+    GuardrailCheck,
+    GuardrailPolicy,
+    GuardrailRejection,
+    GuardrailRejectionCode,
+    GuardrailReport,
+    GuardrailRewrite,
+    ValidatedSQL,
+    validate_sql,
 )
 from themis_core.pipeline import PipelineResult, PipelineStatus, run_c0
 from themis_core.role_settings import (
@@ -42,8 +48,15 @@ __all__ = [
     "DEFAULT_ROLE_SETTINGS_FILE",
     "STATEMENT_TIMEOUT_ENV",
     "STATEMENT_TIMEOUT_KEY",
+    "CheckStatus",
     "ExecutionError",
     "ExecutionResult",
+    "GuardrailCheck",
+    "GuardrailPolicy",
+    "GuardrailRejection",
+    "GuardrailRejectionCode",
+    "GuardrailReport",
+    "GuardrailRewrite",
     "PipelineConfig",
     "PipelineConfigNotImplementedError",
     "PipelineResult",
@@ -54,6 +67,7 @@ __all__ = [
     "SchemaSnapshot",
     "SchemaView",
     "StatementTimeout",
+    "ValidatedSQL",
     "execute_readonly",
     "introspect_analytics",
     "load_statement_timeout",
@@ -61,4 +75,5 @@ __all__ = [
     "render_full_ddl",
     "run_c0",
     "schema_fingerprint",
+    "validate_sql",
 ]

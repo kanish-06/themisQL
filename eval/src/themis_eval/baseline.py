@@ -6,7 +6,8 @@ result sets with the shared comparator. The production LLM client writes every
 response to its on-disk cache, so reruns with the same prompt and provider hash
 do not call the model again.
 
-The C0 executor is **UNSAFE BEYOND LOCALHOST** until M2 adds the AST guardrail.
+Both predicted and gold SQL are guardrail-validated before the hardened
+read-only executor runs the AST-serialized SQL.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from themis_core.executor import DEFAULT_MAX_ROWS, ExecutionResult, execute_readonly
+from themis_core.guardrails import validate_sql
 from themis_core.pipeline import PipelineResult, PipelineStatus, run_c0
 from themis_core.role_settings import StatementTimeout, load_statement_timeout
 from themis_core.schema import SchemaSnapshot, introspect_analytics, schema_fingerprint
@@ -165,7 +167,7 @@ def _run_case(
             _result_set(
                 execute(
                     target_database_url,
-                    sql,
+                    validate_sql(sql, snapshot, max_rows=max_rows),
                     max_rows=max_rows,
                     statement_timeout=timeout,
                 )

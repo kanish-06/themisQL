@@ -1,7 +1,7 @@
 """themisQL API entrypoint.
 
-M1 Part B adds the C0 ``/ask`` endpoint. The executor and pipeline are **UNSAFE
-BEYOND LOCALHOST** until the M2 guardrail engine lands.
+M1 Part B added the C0 ``/ask`` endpoint; M2 wires the AST guardrail engine into
+the pipeline before the hardened read-only executor.
 """
 
 from typing import Annotated

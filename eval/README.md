@@ -72,8 +72,11 @@ reports/          # generated Markdown + JSONL artifacts
 
 - C0 is a single temperature-0 run over 12 dev cases; no confidence intervals
   and no held-out test split yet.
-- The executor is **UNSAFE BEYOND LOCALHOST** until M2's AST guardrail exists.
-  Do not expose the baseline or `/ask` beyond local development.
+- Predicted and gold SQL are guardrail-validated before the hardened executor
+  runs them; gold validation passes its `10_000` row cap into LIMIT rewriting.
+  M2 Steps 6–8 (adversarial corpus, property fuzzing and expanded sandbox
+  integration tests) are still pending, so keep local-only usage until that
+  checkpoint is complete.
 - The provider accepted JSON-schema `response_format` with `strict: true`
   (`gemini-3.1-flash-lite`, `generativelanguage.googleapis.com`), so no graceful
   schema downgrade is built in. If a provider rejects the schema with HTTP 400,

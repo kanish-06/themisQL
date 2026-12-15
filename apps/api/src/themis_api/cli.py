@@ -1,7 +1,7 @@
 """Bare CLI for ``POST /ask`` or running the C0 pipeline locally.
 
-The local mode is **UNSAFE BEYOND LOCALHOST** until M2: it executes generated SQL
-without the AST guardrail. Remote mode only talks to the local API.
+The local mode runs the same guardrail-validated C0 pipeline as ``POST /ask``.
+Remote mode only talks to the configured API.
 """
 
 from __future__ import annotations

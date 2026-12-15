@@ -9,6 +9,13 @@ from themis_api.config import Settings, get_settings
 from themis_api.main import create_app
 from themis_core.config import C0_CONFIG
 from themis_core.executor import ExecutionError
+from themis_core.guardrails import (
+    CheckStatus,
+    GuardrailCheck,
+    GuardrailRejection,
+    GuardrailRejectionCode,
+    GuardrailReport,
+)
 from themis_core.pipeline import PipelineResult, PipelineStatus
 from themis_llm import LLMConfigurationError, LLMHTTPError, LLMRequest, LLMResponse
 
@@ -22,20 +29,24 @@ def _pipeline_result(
     *,
     status: PipelineStatus = PipelineStatus.ANSWERED,
     sql: str | None = "SELECT count(*) FROM analytics.products",
+    report: GuardrailReport | None = None,
+    error: str | None = None,
+    error_code: str | None = None,
 ) -> PipelineResult:
-    rows = ((Decimal("12.34"), dt.date(2024, 1, 2)),) if sql is not None else ()
+    has_rows = status is PipelineStatus.ANSWERED and sql is not None
+    rows = ((Decimal("12.34"), dt.date(2024, 1, 2)),) if has_rows else ()
     return PipelineResult(
         question="How many products are there?",
         status=status,
         sql=sql,
         tables_used=("analytics.products",),
         assumptions=("products means the curated view",),
-        columns=("total", "day") if sql is not None else (),
+        columns=("total", "day") if has_rows else (),
         rows=rows,
         truncated=False,
         row_count=len(rows),
         llm_latency_ms=10.0,
-        execution_latency_ms=3.0 if sql is not None else None,
+        execution_latency_ms=3.0 if has_rows else None,
         total_latency_ms=15.0,
         schema_fingerprint="f" * 64,
         prompt_hash="p" * 64,
@@ -44,6 +55,10 @@ def _pipeline_result(
         config=C0_CONFIG,
         statement_timeout="3s",
         max_rows=200,
+        validated_sql=sql,
+        guardrail_report=report,
+        error=error,
+        error_code=error_code,
     )
 
 
@@ -89,8 +104,9 @@ def test_ask_returns_sql_rows_latency_and_provenance() -> None:
         "base_url_host": "llm.example",
         "statement_timeout": "3s",
         "max_rows": 200,
+        "guardrail_report": None,
         "row_encoding": "decimal_as_string_dates_iso8601",
-        "executor_safety": "unsafe_pre_m2_localhost_only",
+        "executor_safety": "ast_guardrail_validated_readonly",
     }
 
 
@@ -173,3 +189,53 @@ def test_ask_maps_missing_llm_configuration_to_structured_503() -> None:
     assert body["status"] == "error"
     assert body["error_code"] == "llm_not_configured"
     assert body["question"] is None
+
+
+def test_ask_returns_structured_rejected_unsafe_with_guardrail_provenance() -> None:
+    report = GuardrailReport(
+        checks=(
+            GuardrailCheck(
+                "function_policy",
+                CheckStatus.FAIL,
+                "forbidden function: pg_sleep",
+            ),
+        ),
+    )
+    client = _client_with(
+        runner=lambda *a, **k: _pipeline_result(
+            status=PipelineStatus.REJECTED_UNSAFE,
+            sql="SELECT pg_sleep(5) FROM analytics.products",
+            report=report,
+            error="forbidden function: pg_sleep",
+            error_code="forbidden_function",
+        )
+    )
+
+    response = client.post("/ask", json={"question": "sleep"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "rejected_unsafe"
+    assert body["error_code"] == "forbidden_function"
+    assert body["error"] == "forbidden function: pg_sleep"
+    assert body["rows"] == []
+    assert body["provenance"]["guardrail_report"]["checks"][0] == {
+        "name": "function_policy",
+        "status": "fail",
+        "detail": "forbidden function: pg_sleep",
+    }
+
+
+def test_ask_maps_direct_guardrail_rejection_to_400() -> None:
+    def runner(*args: Any, **kwargs: Any) -> PipelineResult:
+        raise GuardrailRejection(
+            GuardrailRejectionCode.FORBIDDEN_FUNCTION,
+            "forbidden function: pg_sleep",
+        )
+
+    response = _client_with(runner=runner).post("/ask", json={"question": "q"})
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["status"] == "error"
+    assert body["error_code"] == "forbidden_function"

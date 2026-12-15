@@ -20,7 +20,13 @@ from typing import Any
 
 import yaml
 from themis_core.executor import ExecutionResult, execute_readonly
+from themis_core.guardrails import (
+    GuardrailRejection,
+    ValidatedSQL,
+    validate_sql,
+)
 from themis_core.role_settings import StatementTimeout
+from themis_core.schema import SchemaSnapshot, introspect_analytics
 
 from themis_eval.comparator import ResultSet, compare_results
 from themis_eval.models import EvalCase, ValidationStatus
@@ -58,18 +64,25 @@ def validate_case(
     execute: ExecuteGoldSql = execute_readonly,
     max_rows: int = DEFAULT_VALIDATION_MAX_ROWS,
     statement_timeout: StatementTimeout | str | None = None,
+    schema_snapshot: SchemaSnapshot | None = None,
 ) -> ValidationOutcome:
-    """Execute every gold SQL in ``case`` twice and compare the two results."""
+    """Execute every guardrail-validated gold SQL twice and compare results."""
 
     if max_rows < 1:
         raise ValueError("max_rows must be at least 1")
+    snapshot = schema_snapshot or introspect_analytics(target_database_url)
 
     for index, sql in enumerate(case.gold_sql, start=1):
+        try:
+            validated = validate_sql(sql, snapshot, max_rows=max_rows)
+        except GuardrailRejection as exc:
+            return _invalid(case, index, "gold SQL rejected by guardrails", exc)
+
         try:
             first = _execute_once(
                 execute,
                 target_database_url,
-                sql,
+                validated,
                 max_rows=max_rows,
                 statement_timeout=statement_timeout,
             )
@@ -91,7 +104,7 @@ def validate_case(
             second = _execute_once(
                 execute,
                 target_database_url,
-                sql,
+                validated,
                 max_rows=max_rows,
                 statement_timeout=statement_timeout,
             )
@@ -141,9 +154,11 @@ def validate_cases(
     execute: ExecuteGoldSql = execute_readonly,
     max_rows: int = DEFAULT_VALIDATION_MAX_ROWS,
     statement_timeout: StatementTimeout | str | None = None,
+    schema_snapshot: SchemaSnapshot | None = None,
 ) -> tuple[ValidationOutcome, ...]:
     """Validate every case, preserving input order."""
 
+    snapshot = schema_snapshot or introspect_analytics(target_database_url)
     return tuple(
         validate_case(
             case,
@@ -151,6 +166,7 @@ def validate_cases(
             execute=execute,
             max_rows=max_rows,
             statement_timeout=statement_timeout,
+            schema_snapshot=snapshot,
         )
         for case in cases
     )
@@ -237,14 +253,14 @@ def update_validation_statuses(
 def _execute_once(
     execute: ExecuteGoldSql,
     target_database_url: str,
-    sql: str,
+    query: ValidatedSQL,
     *,
     max_rows: int,
     statement_timeout: StatementTimeout | str | None,
 ) -> ExecutionResult:
     return execute(
         target_database_url,
-        sql,
+        query,
         max_rows=max_rows,
         statement_timeout=statement_timeout,
     )

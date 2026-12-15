@@ -7,7 +7,8 @@ Examples::
 
 The baseline needs ``TARGET_DATABASE_URL`` plus ``LLM_BASE_URL``,
 ``LLM_API_KEY`` and ``LLM_MODEL`` in the environment (a local ``.env`` is not
-loaded automatically). The C0 executor is **UNSAFE BEYOND LOCALHOST** until M2.
+loaded automatically). Predicted and gold SQL pass the AST guardrail engine
+before the hardened read-only executor runs them.
 """
 
 from __future__ import annotations
