@@ -1,0 +1,26 @@
+"""Environment-driven API settings."""
+
+from functools import lru_cache
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration for the API skeleton.
+
+    The URLs embed role passwords, so they are kept as ``SecretStr`` and never logged.
+    """
+
+    model_config = SettingsConfigDict(extra="ignore")
+
+    target_database_url: SecretStr = Field(validation_alias="TARGET_DATABASE_URL")
+    app_database_url: SecretStr = Field(validation_alias="APP_DATABASE_URL")
+    db_connect_timeout_seconds: int = Field(default=2, ge=1, le=30)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached settings, read lazily so the liveness probe needs no database config."""
+    # pydantic-settings populates required fields from the environment at runtime.
+    return Settings()  # type: ignore[call-arg]

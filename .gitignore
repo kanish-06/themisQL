@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment and local state
+.env
+.env.*
+!.env.example
+
+# Node / Next.js (reserved for apps/web)
+node_modules/
+.next/
+out/
+
+# Generated seed dumps
+seed/pg_dump/*.dump
+seed/pg_dump/*.sql
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
