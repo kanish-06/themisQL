@@ -1,0 +1,273 @@
+"""C0 baseline runner for the execution-based evaluation harness.
+
+The runner calls :func:`themis_core.pipeline.run_c0` for every case, executes
+each gold SQL on the same read-only snapshot and compares predicted and gold
+result sets with the shared comparator. The production LLM client writes every
+response to its on-disk cache, so reruns with the same prompt and provider hash
+do not call the model again.
+
+The C0 executor is **UNSAFE BEYOND LOCALHOST** until M2 adds the AST guardrail.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from themis_core.executor import DEFAULT_MAX_ROWS, ExecutionResult, execute_readonly
+from themis_core.pipeline import PipelineResult, PipelineStatus, run_c0
+from themis_core.role_settings import StatementTimeout, load_statement_timeout
+from themis_core.schema import SchemaSnapshot, introspect_analytics, schema_fingerprint
+from themis_llm import LLMClient
+
+from themis_eval.comparator import ResultSet, compare_results
+from themis_eval.models import EvalCase, Split
+from themis_eval.records import CaseResult, Verdict, write_results_jsonl
+from themis_eval.report import ReportProvenance, write_markdown_report
+
+DEFAULT_REPORT_DIRECTORY = Path("eval") / "reports"
+
+C0Runner = Callable[..., PipelineResult]
+ExecuteGoldSql = Callable[..., ExecutionResult]
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineSummary:
+    """Aggregate baseline metrics derived from per-case records."""
+
+    total: int
+    strict_correct: int
+    lenient_correct: int
+    errors: int
+    valid_sql: int
+    strict_accuracy: float | None
+    lenient_accuracy: float | None
+    valid_sql_rate: float | None
+    mean_latency_ms: float | None
+    latency_p50_ms: float | None
+    latency_p95_ms: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class BaselineRun:
+    """One complete baseline run: results, metrics and provenance."""
+
+    results: tuple[CaseResult, ...]
+    summary: BaselineSummary
+    provenance: ReportProvenance
+
+
+def run_baseline(
+    cases: Sequence[EvalCase],
+    *,
+    target_database_url: str,
+    llm_client: LLMClient,
+    cases_file: Path | str = "",
+    split: Split | None = None,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    statement_timeout: StatementTimeout | str | None = None,
+    schema_snapshot: SchemaSnapshot | None = None,
+    runner: C0Runner = run_c0,
+    execute: ExecuteGoldSql = execute_readonly,
+) -> BaselineRun:
+    """Run the C0 pipeline over ``cases`` and compare against gold SQL."""
+
+    if max_rows < 1:
+        raise ValueError("max_rows must be at least 1")
+
+    selected = [case for case in cases if split is None or case.split is split]
+    snapshot = schema_snapshot or introspect_analytics(target_database_url)
+    timeout = (
+        statement_timeout
+        if isinstance(statement_timeout, StatementTimeout)
+        else load_statement_timeout(statement_timeout)
+    )
+
+    results = tuple(
+        _run_case(
+            case,
+            target_database_url=target_database_url,
+            llm_client=llm_client,
+            snapshot=snapshot,
+            timeout=timeout,
+            max_rows=max_rows,
+            runner=runner,
+            execute=execute,
+        )
+        for case in selected
+    )
+    summary = summarize_results(results)
+    provenance = ReportProvenance(
+        config="C0 (full_ddl, glossary=off, repair=off, cost_gate=off)",
+        cases_file=str(cases_file),
+        split=split.value if split is not None else "all",
+        model=str(getattr(llm_client, "model", "unknown")),
+        base_url_host=str(getattr(llm_client, "base_url_host", "unknown")),
+        schema_fingerprint=schema_fingerprint(snapshot),
+        statement_timeout=timeout.raw,
+        max_rows=max_rows,
+    )
+    return BaselineRun(results=results, summary=summary, provenance=provenance)
+
+
+def summarize_results(results: Sequence[CaseResult]) -> BaselineSummary:
+    """Compute strict/lenient accuracy, valid-SQL rate and latency metrics."""
+
+    total = len(results)
+    strict_correct = sum(1 for item in results if item.strict_correct)
+    lenient_correct = sum(1 for item in results if item.lenient_correct)
+    errors = sum(1 for item in results if item.verdict is Verdict.ERROR)
+    valid_sql = sum(1 for item in results if item.predicted_sql is not None and item.error is None)
+    latencies = sorted(item.latency_ms for item in results if item.latency_ms is not None)
+    mean_latency = math.fsum(latencies) / len(latencies) if latencies else None
+    return BaselineSummary(
+        total=total,
+        strict_correct=strict_correct,
+        lenient_correct=lenient_correct,
+        errors=errors,
+        valid_sql=valid_sql,
+        strict_accuracy=_ratio(strict_correct, total),
+        lenient_accuracy=_ratio(lenient_correct, total),
+        valid_sql_rate=_ratio(valid_sql, total),
+        mean_latency_ms=mean_latency,
+        latency_p50_ms=_percentile(latencies, 0.50),
+        latency_p95_ms=_percentile(latencies, 0.95),
+    )
+
+
+def write_baseline_reports(
+    run: BaselineRun,
+    *,
+    markdown_path: Path,
+    jsonl_path: Path,
+) -> None:
+    """Write the Markdown report and per-case JSONL records."""
+
+    write_results_jsonl(jsonl_path, run.results)
+    write_markdown_report(markdown_path, run.results, provenance=run.provenance)
+
+
+def _run_case(
+    case: EvalCase,
+    *,
+    target_database_url: str,
+    llm_client: LLMClient,
+    snapshot: SchemaSnapshot,
+    timeout: StatementTimeout,
+    max_rows: int,
+    runner: C0Runner,
+    execute: ExecuteGoldSql,
+) -> CaseResult:
+    try:
+        gold_results = [
+            _result_set(
+                execute(
+                    target_database_url,
+                    sql,
+                    max_rows=max_rows,
+                    statement_timeout=timeout,
+                )
+            )
+            for sql in case.gold_sql
+        ]
+    except Exception as exc:
+        return _error_result(case, f"gold SQL execution failed: {_detail(exc)}")
+
+    try:
+        prediction = runner(
+            case.question,
+            target_database_url=target_database_url,
+            llm_client=llm_client,
+            max_rows=max_rows,
+            statement_timeout=timeout,
+            schema_snapshot=snapshot,
+            execute=execute,
+        )
+    except Exception as exc:
+        return _error_result(case, f"{type(exc).__name__}: {_detail(exc)}")
+
+    if prediction.status is PipelineStatus.NEEDS_CLARIFICATION or prediction.sql is None:
+        return CaseResult(
+            case_id=case.id,
+            split=case.split,
+            tags=case.tags,
+            difficulty=case.difficulty,
+            expected_behavior=case.expected_behavior,
+            verdict=Verdict.MISMATCH,
+            strict_correct=False,
+            lenient_correct=False,
+            predicted_sql=None,
+            error="LLM returned no SQL",
+            latency_ms=prediction.total_latency_ms,
+        )
+
+    predicted = ResultSet.from_rows(prediction.columns, prediction.rows)
+    strict_correct = False
+    lenient_correct = False
+    for gold in gold_results:
+        comparison = compare_results(
+            gold,
+            predicted,
+            order_sensitive=case.order_sensitive,
+            numeric_tolerance=case.numeric_tolerance,
+        )
+        strict_correct = strict_correct or comparison.strict_match
+        lenient_correct = lenient_correct or comparison.lenient_match
+
+    verdict = (
+        Verdict.STRICT_MATCH
+        if strict_correct
+        else Verdict.LENIENT_MATCH
+        if lenient_correct
+        else Verdict.MISMATCH
+    )
+    return CaseResult(
+        case_id=case.id,
+        split=case.split,
+        tags=case.tags,
+        difficulty=case.difficulty,
+        expected_behavior=case.expected_behavior,
+        verdict=verdict,
+        strict_correct=strict_correct,
+        lenient_correct=lenient_correct,
+        predicted_sql=prediction.sql,
+        error=None,
+        latency_ms=prediction.total_latency_ms,
+    )
+
+
+def _error_result(case: EvalCase, message: str) -> CaseResult:
+    return CaseResult(
+        case_id=case.id,
+        split=case.split,
+        tags=case.tags,
+        difficulty=case.difficulty,
+        expected_behavior=case.expected_behavior,
+        verdict=Verdict.ERROR,
+        strict_correct=False,
+        lenient_correct=False,
+        error=message,
+    )
+
+
+def _result_set(result: ExecutionResult) -> ResultSet:
+    return ResultSet.from_rows(result.columns, result.rows)
+
+
+def _ratio(numerator: int, denominator: int) -> float | None:
+    return None if denominator == 0 else numerator / denominator
+
+
+def _percentile(values: Sequence[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    index = max(0, math.ceil(fraction * len(values)) - 1)
+    return float(values[index])
+
+
+def _detail(exc: Exception) -> str:
+    text = str(exc).strip()
+    first_line = text.splitlines()[0] if text else type(exc).__name__
+    return first_line[:500]

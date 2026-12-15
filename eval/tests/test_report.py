@@ -9,7 +9,11 @@ from themis_eval.records import (
     load_results_jsonl,
     write_results_jsonl,
 )
-from themis_eval.report import generate_markdown_report, write_markdown_report
+from themis_eval.report import (
+    ReportProvenance,
+    generate_markdown_report,
+    write_markdown_report,
+)
 
 
 def synthetic_results() -> list[CaseResult]:
@@ -134,3 +138,27 @@ def test_markdown_report_handles_no_results() -> None:
 
     assert "No case results recorded." in report
     assert "| 0 | 0 | 0 | 0 | n/a | n/a |" in report
+
+
+def test_markdown_report_renders_provenance_and_execution_metrics() -> None:
+    provenance = ReportProvenance(
+        config="C0 (full_ddl, glossary=off, repair=off, cost_gate=off)",
+        cases_file="eval/cases/m1_draft.yaml",
+        split="dev",
+        model="gemini-test",
+        base_url_host="generativelanguage.googleapis.com",
+        schema_fingerprint="a" * 64,
+        statement_timeout="3s",
+        max_rows=200,
+    )
+
+    report = generate_markdown_report(synthetic_results(), provenance=provenance)
+
+    assert report.index("## Run provenance") < report.index("## Summary")
+    assert "| Config | C0 (full_ddl, glossary=off, repair=off, cost_gate=off) |" in report
+    assert "| Cases file | eval/cases/m1_draft.yaml |" in report
+    assert "| Model | gemini-test |" in report
+    assert "| Schema fingerprint | " + "a" * 64 + " |" in report
+    assert "## Execution metrics" in report
+    assert "| Valid SQL rate | 40.0% (2/5) |" in report
+    assert "| Latency p50 | n/a |" in report

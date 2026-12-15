@@ -13,11 +13,12 @@ and `LLM_MODEL` are required and have no hard-coded defaults.
 
 ```bash
 # Example values for Gemini through Google AI Studio's OpenAI-compatible API.
-# Verify the exact base URL and model name in Google AI Studio's docs before
-# use; the values below are examples and have not been verified.
+# The base URL and gemini-3.1-flash-lite model were verified against the live
+# endpoint on 2026-12-15, including JSON-schema response_format. Check Google AI
+# Studio's docs and your account's model availability before relying on them.
 LLM_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/
 LLM_API_KEY=replace-with-your-google-ai-studio-api-key
-LLM_MODEL=gemini-2.5-flash
+LLM_MODEL=gemini-3.1-flash-lite
 
 # Minimum seconds between outgoing request starts (0 disables the spacing).
 LLM_MIN_INTERVAL_SECONDS=0

@@ -1,5 +1,12 @@
-"""themisQL benchmark case schema, result records and reports."""
+"""themisQL benchmark cases, comparator, validation, runner and reports."""
 
+from themis_eval.baseline import (
+    BaselineRun,
+    BaselineSummary,
+    run_baseline,
+    summarize_results,
+    write_baseline_reports,
+)
 from themis_eval.comparator import (
     DEFAULT_NUMERIC_TOLERANCE,
     ComparisonResult,
@@ -20,23 +27,47 @@ from themis_eval.records import (
     load_results_jsonl,
     write_results_jsonl,
 )
-from themis_eval.report import generate_markdown_report, write_markdown_report
+from themis_eval.report import (
+    ReportProvenance,
+    generate_markdown_report,
+    write_markdown_report,
+)
+from themis_eval.validation import (
+    DEFAULT_VALIDATION_MAX_ROWS,
+    ValidationOutcome,
+    update_validation_statuses,
+    validate_case,
+    validate_cases,
+    validation_statuses,
+)
 
 __all__ = [
     "DEFAULT_NUMERIC_TOLERANCE",
+    "DEFAULT_VALIDATION_MAX_ROWS",
+    "BaselineRun",
+    "BaselineSummary",
     "CaseResult",
     "ComparisonResult",
     "Difficulty",
     "EvalCase",
     "ExpectedBehavior",
+    "ReportProvenance",
     "ResultSet",
     "Split",
+    "ValidationOutcome",
     "ValidationStatus",
     "Verdict",
     "compare_results",
     "generate_markdown_report",
     "load_cases",
     "load_results_jsonl",
+    "run_baseline",
+    "summarize_results",
+    "update_validation_statuses",
+    "validate_case",
+    "validate_cases",
+    "validation_statuses",
+    "write_baseline_reports",
     "write_markdown_report",
     "write_results_jsonl",
 ]

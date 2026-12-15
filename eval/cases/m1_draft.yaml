@@ -16,7 +16,7 @@ cases:
       excludes soft-deleted customers' dependencies and contains no PII, and
       products have no test-account flag, so a plain count over the view is
       complete and correct.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_recent_products_top5
     split: dev
@@ -40,7 +40,7 @@ cases:
       deterministic tie-breaker (product_id ASC after launched_on DESC) makes
       row order part of the answer; otherwise tied launch dates could reorder
       rows between gold and predicted SQL.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_orders_by_status
     split: dev
@@ -63,7 +63,7 @@ cases:
       for all curated orders by stored legacy code (P/S/C/X), so no canonical
       revenue filter is applied; analytics.orders already hides soft-deleted
       customers while intentionally leaving test accounts visible.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_top_products_units
     split: dev
@@ -92,7 +92,7 @@ cases:
       orders are only stat_cd C/S and non-test rows; the deterministic
       tie-breaker (product_name ASC, then product_id ASC) makes top-5 selection
       stable even though row order is not scored.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_products_per_department
     split: dev
@@ -116,7 +116,7 @@ cases:
       Products belong to exactly one category, so the join neither duplicates
       nor drops products, and the curated views already omit PII and hidden
       soft-deleted dependencies.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_active_subscriptions_by_plan
     split: dev
@@ -144,7 +144,7 @@ cases:
       stat_cd where A means active; test subscriptions are denormalized with
       is_test and must be excluded. The deterministic order includes plan_name
       and plan_id so top-5 membership is stable.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_refunds_by_country
     split: dev
@@ -174,7 +174,7 @@ cases:
       joins to one order item, so summing refund amount here does not duplicate
       lines; integer cents are summed before dividing by 100.0, and only C/S
       non-test orders are included.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_shipping_cost_by_carrier_us
     split: dev
@@ -203,7 +203,7 @@ cases:
       shipping_cost_cents per carrier does not fan out. Cost is stored in
       integer cents and is converted only after AVG; country_code is filtered
       on curated customers, which already hides soft deletes.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_merchandise_after_discount_cents_stat_cd
     split: dev
@@ -228,7 +228,7 @@ cases:
       orders with stat_cd in (C, S) count as revenue, excluding pending (P) and
       cancelled (X) orders, and test accounts are excluded. The answer is one
       scalar row from the line-level gross minus discount before refunds.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_nontest_customers_by_country
     split: dev
@@ -252,7 +252,7 @@ cases:
       accounts visible, so customer metrics must explicitly filter is_test =
       false. The view already hides soft-deleted customers, and grouping by
       country_code with a deterministic ORDER BY yields one row per country.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_net_revenue_refund_fanout
     split: dev
@@ -293,7 +293,7 @@ cases:
       once. Both CTEs restrict to the same C/S non-test canonical orders, money
       stays in integer cents until the final / 100.0, and COALESCE keeps the
       scalar valid if a side is empty.
-    validation_status: unvalidated
+    validation_status: validated
 
   - id: m1_local_november_2024_orders
     split: dev
@@ -320,4 +320,4 @@ cases:
       misclassify the 18,866 curated orders whose UTC date differs from their
       local date. Canonical revenue-eligible filters (stat_cd C/S, non-test)
       are applied explicitly.
-    validation_status: unvalidated
+    validation_status: validated

@@ -4,14 +4,14 @@ _Updated 2026-12-15. Fresh-session handoff: no chat history is needed._
 
 ## 1. Status
 
-**M0 Foundations and M1 Part A are committed and green** (Part A at `3219a83`). **M1 Part B Steps 1–6 are implemented locally and verified (uncommitted); Steps 7–10 remain.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target.
+**M0 Foundations and M1 Part A are committed and green** (Part A at `3219a83`). **M1 Part B Steps 1–10 are implemented locally and verified (uncommitted); the first live C0 baseline is recorded at 83.3% strict/lenient accuracy with a 100% valid-SQL rate.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
 
 ### M1 Part A delivered (committed as `3219a83`)
 
 - **`themis_llm` (`llm/`):** typed `LLMClient` protocol plus `LLMRequest`/`LLMResponse` models and the fixed SQL JSON schema (`sql`, `tables_used`, `assumptions`). `OpenAICompatibleLLMClient` uses plain `httpx` against an OpenAI-compatible chat-completions endpoint (default target: Google Gemini free tier through Google AI Studio's OpenAI-compatible API), with temperature 0 and required `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (no defaults). It requests JSON-schema structured output, validates with Pydantic, performs one automatic reformat retry on invalid output, then raises `LLMInvalidOutputError`. HTTP 429/5xx responses retry with exponential backoff or `Retry-After`, and `LLM_MIN_INTERVAL_SECONDS` enforces a configurable minimum delay between request starts. On-disk cache is keyed by SHA-256 of canonical JSON over system prompt, user prompt, model, base URL host, temperature and output schema; writes are atomic; corrupt entries count as misses; default directory is `~/.cache/themisql/llm`, overridable by `THEMIS_LLM_CACHE_DIR` or injected `Path`. Gemini example values are documented in `llm/README.md` and `.env.example` as unverified placeholders. Unit tests use a fake client and a stub HTTP client only — no live API calls or real credentials.
 - **`themis_core.config`:** `SchemaMode` (`full_ddl`, future `pruned`) and frozen `PipelineConfig` with the C0 preset only (`full_ddl`, `False`, `False`, `False`). Any non-C0 setting raises `PipelineConfigNotImplementedError`; unknown modes raise `ValueError`.
 - **`themis_eval` (`eval/`):** Pydantic `EvalCase` schema and YAML loader (unique ids; `validation_status` defaults to `unvalidated`), `ResultSet`/`compare_results` comparator with strict and lenient modes, typed JSONL `CaseResult` records, and deterministic Markdown report grouped by split/tag/difficulty/verdict.
-- **Draft cases:** `eval/cases/m1_draft.yaml` has 12 answer-type `dev` cases, all `unvalidated`: 3 single-table, 5 multi-join, 4 trap-dependent (integer cents + `stat_cd`, `is_test`, refund fan-out, UTC vs local date). Exactly one case (`m1_recent_products_top5`) is `order_sensitive: true`; all top-N cases have deterministic tie-breakers and every case has trap/why-correct notes.
+- **Draft cases:** `eval/cases/m1_draft.yaml` has 12 answer-type `dev` cases (initially all `unvalidated`; Steps 7–10 later validated all 12): 3 single-table, 5 multi-join, 4 trap-dependent (integer cents + `stat_cd`, `is_test`, refund fan-out, UTC vs local date). Exactly one case (`m1_recent_products_top5`) is `order_sensitive: true`; all top-N cases have deterministic tie-breakers and every case has trap/why-correct notes.
 - **Packaging:** `llm` and `eval` added as workspace packages (`themis-llm`, `themis-eval`), root pytest/mypy paths updated, `uv.lock` refreshed with `httpx` and `pyyaml` (`anthropic` removed). No Compose, backend, seed, infra, existing tests or CI files changed.
 
 ### M1 Part B Steps 1–6 delivered (uncommitted)
@@ -23,20 +23,33 @@ _Updated 2026-12-15. Fresh-session handoff: no chat history is needed._
 - **`themis_core.pipeline` (`pipeline.py`):** shared C0 path used by `/ask` and (next) the eval runner: full DDL → `LLMClient` → executor, returning SQL, rows, truncation, latencies, schema/prompt hashes, model/host, C0 config and statement timeout.
 - **`themis_api.ask` / `themis_api.cli` (`ask.py`, `cli.py`):** `POST /ask` returns structured JSON with SQL, rows, truncation, latency and provenance; `themis-ask` runs remote `/ask` or `--local` in-process C0. API `Decimal` values serialize as strings and dates as ISO-8601 (`row_encoding` in provenance).
 - **Compose/API wiring:** API receives the role statement timeout, `ASK_MAX_ROWS` (default 200) and pass-through `LLM_*` values; the LLM response cache is a named volume at `/home/themis/.cache/themisql/llm`. Without LLM env, `/healthz`/`/readyz` stay up and `/ask` returns a structured 503 `llm_not_configured`.
-- **Still open:** Steps 7–10 — execute/validate every gold SQL twice against the seeded DB and update `validation_status`, wire the eval baseline runner, run the first live C0 baseline with cached LLM responses, and record metrics here.
+- **Still open:** Steps 7–10 were completed in the next subsection; no Part B implementation work remains before review/commit.
 
-### Checks that passed locally (M1 Part B Steps 1–6)
+### M1 Part B Steps 7–10 delivered (uncommitted)
 
-- `uv lock` / `uv sync --locked --all-packages` — 63 packages, **no external version changes**; Faker/NumPy/tzdata pins preserved.
-- `uv run pytest seed/tests/test_generator.py -q` — **5 passed**; committed SHA-256 determinism digest intact.
-- `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy` — clean (52 files).
-- `uv run pytest -m "not integration"` — **144 passed**, 14 deselected.
+- **`themis_eval.validation` (`eval/src/themis_eval/validation.py`):** validates every gold statement by executing it twice in independent read-only transactions through `themis_core.executor.execute_readonly`. A case is `validated` only when both runs execute cleanly, are not truncated at the validation row cap, and agree under the strict comparator using the case's `order_sensitive` and `numeric_tolerance` settings. Failures are reported per case and marked `invalid`.
+- **Line-preserving status writer:** `update_validation_statuses` rewrites only the scalar value of existing `validation_status` keys; indentation, key order, comments and unrelated lines are preserved. The CLI applies it only with `--write`.
+- **`themis_eval.cli` (`eval/src/themis_eval/cli.py`):** `themis-eval validate` and `themis-eval baseline` subcommands. The console script is declared in `eval/pyproject.toml`; the baseline subcommand writes Markdown + JSONL reports and prints the summary metrics.
+- **`themis_eval.baseline` (`eval/src/themis_eval/baseline.py`):** calls the production `themis_core.pipeline.run_c0` for every selected case, executes each gold SQL against the same read-only views, compares predicted versus gold with the shared strict/lenient comparator, and records `CaseResult` rows plus a `BaselineSummary`. The production `OpenAICompatibleLLMClient` keeps the on-disk response cache enabled by default.
+- **Report provenance (`eval/src/themis_eval/report.py`):** optional `ReportProvenance` header (config, cases file, split, model, provider host, schema fingerprint, statement timeout, max rows) plus an execution-metrics section (valid-SQL rate, latency p50/p95). Existing report behavior remains backwards compatible when provenance is omitted.
+- **Gold validation result:** all **12/12** `eval/cases/m1_draft.yaml` cases executed cleanly twice against the seeded `analytics` views and now carry `validation_status: validated`. The update changed only the 12 status values.
+- **C0 baseline result (dev split, live Gemini endpoint):** **strict 10/12 (83.3%)**, **lenient 10/12 (83.3%)**, **valid SQL 12/12 (100%)**, **0 errors**. Mean latency **3451.5 ms**, p50 **3809.9 ms**, p95 **6575.6 ms** (the first case was a cache hit from the preflight call). Reports: `eval/reports/c0_baseline.md` and `eval/reports/c0_baseline.jsonl`.
+- **Mismatches:** `m1_orders_by_status` and `m1_shipping_cost_by_carrier_us`. Both model answers added `is_test = false` filters that the gold questions did not request: the first asks for every curated order by stored status code, and the second asks for US customers without a test-account qualifier. These are genuine over-filtering errors, not comparator failures.
+- **Provider check:** Google's OpenAI-compatible endpoint accepted the `json_schema` `response_format` with `strict: true`; no HTTP 400 schema rejection occurred. The live model was `gemini-3.1-flash-lite` at `generativelanguage.googleapis.com`, with `LLM_MIN_INTERVAL_SECONDS=4`. No token usage is available yet, so JSONL `input_tokens`/`output_tokens` remain `null`.
+
+### Checks that passed locally (M1 Part B Steps 1–10)
+
+- `uv sync --all-packages` — rebuilt/installed the new `themis-eval` console script (`themis-eval --help` OK).
+- `uv run themis-eval validate --cases eval/cases/m1_draft.yaml --write` — **12/12 validated**; only the 12 `validation_status` values changed in the YAML.
+- `uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev --markdown eval/reports/c0_baseline.md --jsonl eval/reports/c0_baseline.jsonl` — **10/12 strict, 10/12 lenient, 12/12 valid SQL, 0 errors**; reports written.
+- `uv run ruff format --check .` — **70 files already formatted**.
+- `uv run ruff check .` — **All checks passed**.
+- `uv run mypy` — **no issues in 57 source files**.
+- `uv run pytest -m "not integration"` — **160 passed**, 14 deselected (includes 6 new baseline and 9 new validation tests).
 - `uv run pytest -m integration` — **14 passed** using real testcontainers/PostgreSQL 16.
-- `docker compose config --quiet` — OK.
-- `docker compose up --build -d` — target-db/app-db/api healthy; seed exited 0 with the expected summary.
+- `docker compose ps` — target-db/app-db/api all **healthy**.
 - `curl -fsS http://127.0.0.1:8000/readyz` — HTTP 200 `{"status":"ok","databases":{"target_db":true,"app_db":true}}`.
-- Offline `POST /ask` without LLM env — structured HTTP 503 `llm_not_configured` (no live provider call).
-- Container probe — `ASK_READONLY_STATEMENT_TIMEOUT=3s`; LLM cache directory exists and is writable by the `themis` user.
+- Earlier Part B checks remain valid: `uv sync --locked --all-packages`, seed determinism (**5 passed**), `docker compose config --quiet`, first boot/seed, and the offline `llm_not_configured` 503 path.
 - GitHub Actions CI has not been re-run since these changes.
 
 ### Expected values
@@ -60,8 +73,9 @@ _Updated 2026-12-15. Fresh-session handoff: no chat history is needed._
 - **Deferred to seed v1:** merged customers (`merged_into`), multi-currency, promo codes, inventory, marketing/web events (large table), distractor tables, large preset and committed `pg_dump`.
 - **Determinism:** Faker 40.69.0 and NumPy 2.5.5 are pinned by `uv.lock`; `seed/tests/test_generator.py` asserts a committed SHA-256 digest, so the determinism test depends on the lock. `tzdata` is pinned for timezone stability. Changing those libraries requires reviewing the digest and golden aggregates.
 - **Test layout:** test dirs intentionally have no `__init__.py` (avoids duplicate `tests` package for mypy/pytest). Root pytest `pythonpath = ["tests/integration"]`; integration helper is `tests/integration/integration_support.py`. Temporary local validation used an ad-hoc fixture, not committed.
-- **LLM provider revision (supersedes the plan's Claude default):** the app uses an OpenAI-compatible chat-completions provider via plain `httpx`; Gemini's free tier through Google AI Studio's OpenAI-compatible endpoint is the default target. Required env vars are `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (no hard-coded defaults); `LLM_MIN_INTERVAL_SECONDS` optionally spaces calls. The example Gemini base URL and model in `llm/README.md` and `.env.example` have not been verified and must be checked against Google AI Studio's docs. Requests use temperature 0, JSON-schema `response_format` for `{sql, tables_used, assumptions}`, one reformat retry on invalid output (`LLMInvalidOutputError`), retries on 429/5xx with exponential backoff honoring `Retry-After` (`LLMHTTPError`), and a cache key containing the model and base URL host. The `anthropic` dependency was removed from `uv.lock`.
+- **LLM provider revision (supersedes the plan's Claude default):** the app uses an OpenAI-compatible chat-completions provider via plain `httpx`; Gemini's free tier through Google AI Studio's OpenAI-compatible endpoint is the default target. Required env vars are `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (no hard-coded defaults); `LLM_MIN_INTERVAL_SECONDS` optionally spaces calls. The live C0 baseline verified the documented base URL and `gemini-3.1-flash-lite` against Google's endpoint on 2026-12-15, including JSON-schema `response_format` with `strict: true`; `gemini-2.5-flash` remains an alternative, not a hard requirement. Requests use temperature 0, one reformat retry on invalid output (`LLMInvalidOutputError`), retries on 429/5xx with exponential backoff honoring `Retry-After` (`LLMHTTPError`), and a cache key containing the model and base URL host. The `anthropic` dependency was removed from `uv.lock`.
 - **M1 Part A comparator rule:** ints and integral `Decimal`s compare exactly; other numeric (`float`/non-integral `Decimal`) compare with inclusive relative tolerance `abs(a-b) <= tol * max(abs(a),abs(b))`, default `1e-6`, overridable per case. Booleans never match numbers; strings strip trailing whitespace only; date, naive timestamp and tz-aware timestamp are distinct kinds (aware compared as UTC instants). Columns match by value signature with injective mapping (joint row verification handles duplicate signatures); rows are multisets unless `order_sensitive`.
+- **M1 Part B eval decisions:** gold validation uses two independent read-only executions and requires a strict match; it does not accept a truncated result. The baseline reuses the production `run_c0` path (not a fork) and compares predicted versus every gold SQL for a case (any match wins). Valid-SQL rate counts cases with a non-null predicted SQL and no recorded error, regardless of correctness. Latency percentiles use nearest-rank on the per-case total pipeline latency. The report provenance header intentionally omits a wall-clock timestamp so identical cached runs produce identical Markdown.
 
 ## 3. How to run everything
 
@@ -85,6 +99,13 @@ curl -fsS -X POST http://127.0.0.1:8000/ask \
 # Bare CLI: remote /ask, or in-process C0 with --local (needs DB + LLM env).
 uv run themis-ask "How many products are in the catalog?"
 uv run themis-ask --local "How many products are in the catalog?"
+
+# Eval: export the local .env, then point at the host-reachable read-only role.
+set -a; . ./.env; set +a
+export TARGET_DATABASE_URL="postgresql://ask_readonly:${ASK_READONLY_PASSWORD}@127.0.0.1:${TARGET_DB_PORT:-5433}/themis_target"
+uv run themis-eval validate --cases eval/cases/m1_draft.yaml --write
+uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
+  --markdown eval/reports/c0_baseline.md --jsonl eval/reports/c0_baseline.jsonl
 
 docker compose exec target-db psql -U ask_readonly -d themis_target \
   -c "select count(*) from analytics.orders"   # 45964
@@ -122,12 +143,12 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
 - Seed v0 does not include the v1 traps listed above. Refund caps are not enforced by a DB constraint. 18,866 of 45,964 curated orders (41%) differ between UTC date and local date because evening hours are weighted heavily; this is documented, not a bug, but adjust generator + golden if a lower rate is wanted.
 - Golden values/digest depend on pinned Faker/NumPy/tzdata behavior; lock upgrades need explicit review. Bootstrap is not idempotent on a reused volume.
 - CI actions use major-version tags (not SHA-pinned), and the testcontainer helper uses generic `DockerContainer` plus `exec` to run `bootstrap.sh`; verify the fixture on a real Docker host.
-- **M1 Part A is committed as `3219a83`; M1 Part B Steps 1–6 are uncommitted and awaiting review.** Draft cases are structurally checked and still marked `unvalidated`: their SQL has not yet been executed against the seeded DB, and `themis_eval` still has no runner/baseline wiring. No `sqlglot`/`pglast` dependencies have been added.
-- **No live LLM call has been made.** `/ask` was only exercised offline (structured 503 when LLM env is absent). `OpenAICompatibleLLMClient` and the new prompts have not been run against Gemini or any real endpoint; the documented Gemini base URL/model and JSON-schema `response_format` support remain unverified. `LLMResponse` has no token-usage fields, so eval token/cost fields will stay `None` until extended.
-- Working tree also shows `D  temp.txt` (a staged deletion) that was not produced by any git write command in this session; review it before committing.
+- **M1 Part A is committed as `3219a83`; M1 Part B Steps 1–10 are uncommitted and awaiting review.** All 12 draft cases are now `validated`; `themis_eval` has both validation and C0 baseline runners. No `sqlglot`/`pglast` dependencies have been added.
+- **Live LLM status:** the cached C0 baseline did call the configured Gemini endpoint successfully and Google accepted JSON-schema `response_format`; this is no longer an unverified integration. However, the baseline is a single temperature-0 run over 12 dev cases with no confidence intervals, and the two mismatches show the model's over-filtering behavior (`is_test = false` added when the question did not ask for it). `LLMResponse` has no token-usage fields, so eval token/cost fields remain `None`. Provider error bodies are not echoed by `LLMHTTPError`; a future schema/HTTP 400 rejection would need a targeted probe to capture the exact provider payload.
+- The C0 baseline report uses the local LLM cache (`~/.cache/themisql/llm` by default; 12 entries after the run); reruns with the same prompts/model/host should be cache hits. Do not commit provider credentials or cache contents.
 
 ## 5. Next steps
 
-1. **Review M1 Part B Steps 1–6 (done locally, stopped here):** inspect `core/src/themis_core/{role_settings,executor,schema,pipeline}.py`, `llm/src/themis_llm/prompts.py`, `apps/api/src/themis_api/{ask,cli}.py`, `main.py`, `compose.yaml`, tests and `uv.lock`; rerun the quality/integration commands above.
-2. **Steps 7–8 (immediate next):** add the eval validation runner that executes every gold SQL twice against the seeded `analytics` views, requires clean+identical results, and updates `eval/cases/m1_draft.yaml` `validation_status` to `validated`; then add the baseline runner and execute the first live C0 run against the configured Gemini endpoint with response caching, saving Markdown + JSONL reports to `eval/reports/`.
-3. **Steps 9–10:** rerun full quality gates, record C0 strict/lenient accuracy, valid-SQL rate, latency and caveats in this file. No UI, cost gate or repair loop yet.
+1. **Review and commit M1 Part B Steps 1–10:** inspect `core/src/themis_core/{role_settings,executor,schema,pipeline}.py`, `llm/src/themis_llm/prompts.py`, `apps/api/src/themis_api/{ask,cli}.py`, `eval/src/themis_eval/{validation,baseline,cli,report}.py`, `eval/cases/m1_draft.yaml`, reports, tests and `uv.lock`; rerun the quality/integration commands above.
+2. **M2 immediate next:** add the AST guardrail engine (sqlglot primary, pglast cross-check), LIMIT injection, AST re-serialization, function/relation policy and the 150-case safety corpus. The C0 executor remains UNSAFE BEYOND LOCALHOST until then.
+3. **Later eval work:** extend `LLMResponse` with token usage, add confidence intervals / repeated runs, and measure the `ask_readonly` role and cost gate as M2/M6 land. No UI, glossary, cost gate or repair loop exists yet; the current C0 number is the baseline to beat.

@@ -14,6 +14,9 @@ dependencies = [
   "themis-llm",
 ]
 
+[project.scripts]
+themis-eval = "themis_eval.cli:main"
+
 [tool.uv.sources]
 themis-core = { workspace = true }
 themis-llm = { workspace = true }

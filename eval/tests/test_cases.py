@@ -136,7 +136,7 @@ def test_draft_cases_cover_the_required_m1_mix() -> None:
     assert len({case.id for case in cases}) == 12
     assert all(case.split is Split.DEV for case in cases)
     assert all(case.expected_behavior is ExpectedBehavior.ANSWER for case in cases)
-    assert all(case.validation_status is ValidationStatus.UNVALIDATED for case in cases)
+    assert all(case.validation_status is ValidationStatus.VALIDATED for case in cases)
     assert all(case.notes.strip() for case in cases)
 
     assert sum(1 for case in cases if "single_table" in case.tags) == 3

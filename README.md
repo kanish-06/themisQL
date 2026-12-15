@@ -5,10 +5,12 @@ metric definitions and execution metadata behind every answer. The model is
 treated as an untrusted SQL generator; the surrounding validation, database
 sandbox and evaluation are deterministic engineering.
 
-This repository is at **Milestone M0 (Foundations)**: a bootable local stack with
-a populated target database, a hardened read-only role, a documented seed data
-card, golden-aggregate tests and CI. It deliberately contains **no** LLM calls,
-query endpoint, guardrail engine or frontend yet.
+This repository has completed **M0 (Foundations)** and **M1 (walking skeleton
+plus eval v0)**: a bootable local stack, a populated and documented target
+database, a hardened read-only role, the C0 full-DDL `POST /ask` path, and an
+execution-based eval harness with validated gold SQL and a recorded C0 baseline.
+It still has **no** AST guardrail engine, glossary, repair loop, cost gate or
+frontend; those start at M2.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -52,16 +54,33 @@ runs again on the next `up`. The one-shot `seed` service re-seeds on each `up`.
 
 Localhost ports (override in `.env`): API `8000`, target DB `5433`, app DB `5434`.
 
+## M1 C0 baseline
+
+All 12 dev benchmark cases are gold-validated. With `gemini-3.1-flash-lite` and
+the response cache enabled, C0 scored **10/12 strict (83.3%)**, **10/12 lenient
+(83.3%)** with a **100% valid-SQL rate**; the two misses add `is_test = false`
+when the question did not ask for a test-account filter. Full results and
+caveats are in [`eval/reports/c0_baseline.md`](eval/reports/c0_baseline.md) and
+[`docs/PROGRESS.md`](docs/PROGRESS.md).
+
+```bash
+set -a; . ./.env; set +a
+export TARGET_DATABASE_URL="postgresql://ask_readonly:${ASK_READONLY_PASSWORD}@127.0.0.1:${TARGET_DB_PORT:-5433}/themis_target"
+uv run themis-eval validate --cases eval/cases/m1_draft.yaml --write
+uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
+  --markdown eval/reports/c0_baseline.md --jsonl eval/reports/c0_baseline.jsonl
+```
+
 ## Repository layout
 
 ```text
-apps/api/   FastAPI app (M0: /healthz and /readyz only)
+apps/api/   FastAPI app (/healthz, /readyz, C0 /ask) and themis-ask CLI
 apps/web/   reserved for the Next.js frontend (M7)
-core/       pure modules: guardrails, cost, executor, retrieval, presenter (M1+)
-llm/        LLMClient interface, prompts, cache (M1+)
+core/       C0 executor, schema introspection, pipeline; guardrails/cost later
+llm/        OpenAI-compatible LLMClient, prompts, response cache
 semantic/   glossary.yaml, tables.yaml, examples.yaml (M5)
 seed/       deterministic generator, loader, schema/views, data card, golden aggregates
-eval/       benchmark cases, comparator, runner, reports (M1+)
+eval/       cases, comparator, gold validation, C0 baseline, reports
 infra/      target/app database init SQL and bootstrap scripts
 docs/       architecture, threat model, benchmark report
 tests/      integration tests (testcontainers)
@@ -117,17 +136,21 @@ SQL. The integration test
 `tests/integration/test_readonly_privileges.py` demonstrates this directly: as
 `ask_readonly` it runs `SET default_transaction_read_only = off`, then attempts
 INSERT, UPDATE, DELETE, DROP and CREATE, and asserts every one still fails with
-`insufficient_privilege`. The defaults are defense in depth; in the application
-path the future executor will additionally use `BEGIN READ ONLY`, `SET LOCAL`
-timeouts and app-side cancellation, and the AST layer will reject `SET`,
-stacked statements and catalog probing. A normal PostgreSQL role cannot be
-denied reads of `pg_catalog`/`information_schema` without breaking the server,
-so catalog blocking belongs to the guardrail layer.
+`insufficient_privilege`. The defaults are defense in depth; the M1 executor
+additionally uses `BEGIN READ ONLY`, `SET LOCAL statement_timeout` and
+`ROLLBACK`. The AST layer (M2) will reject `SET`, stacked statements, catalog
+probing and unsafe SQL; until then the executor and `/ask` are localhost-only.
+A normal PostgreSQL role cannot be denied reads of
+`pg_catalog`/`information_schema` without breaking the server, so catalog
+blocking belongs to the guardrail layer.
 
-## M0 scope notes
+## Current scope notes
 
 - `app-db` only enables pgvector; no application tables or migrations exist yet.
 - `seed` supports one `small` preset. No `pg_dump` binary is committed; the
   generator is the source of truth. Deferred seed v1 traps are listed in
   `seed/data_card.md`.
+- C0 executes model-generated SQL verbatim through a read-only transaction. The
+  AST guardrail, LIMIT injection, cost gate, glossary, repair loop and audit
+  store do not exist yet; do not expose `/ask` beyond localhost.
 - `.env.example` values and the Compose defaults are for local development only.
