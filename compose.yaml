@@ -1,0 +1,90 @@
+name: themisql
+
+services:
+  target-db:
+    image: postgres:16.16-bookworm
+    environment:
+      POSTGRES_USER: themis_admin
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:-themis_local_admin}
+      POSTGRES_DB: themis_target
+      ASK_READONLY_PASSWORD: ${ASK_READONLY_PASSWORD:-themis_local_readonly}
+      THEMIS_SQL_DIR: /opt/themis/target-db/sql
+      THEMIS_ROLE_SETTINGS_FILE: /opt/themis/target-db/role_settings.env
+    env_file:
+      - ./infra/target-db/role_settings.env
+    volumes:
+      - target_db_data:/var/lib/postgresql/data
+      - ./infra/target-db/bootstrap.sh:/docker-entrypoint-initdb.d/10-bootstrap.sh:ro
+      - ./infra/target-db/sql:/opt/themis/target-db/sql:ro
+      - ./infra/target-db/role_settings.env:/opt/themis/target-db/role_settings.env:ro
+    ports:
+      - "127.0.0.1:${TARGET_DB_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U themis_admin -d themis_target"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  app-db:
+    image: pgvector/pgvector:0.8.7-pg16-bookworm
+    environment:
+      POSTGRES_USER: themis_app
+      POSTGRES_PASSWORD: ${APP_DB_PASSWORD:-themis_local_app}
+      POSTGRES_DB: themis_app
+    volumes:
+      - app_db_data:/var/lib/postgresql/data
+      - ./infra/app-db/init/01_vector.sql:/docker-entrypoint-initdb.d/01_vector.sql:ro
+    ports:
+      - "127.0.0.1:${APP_DB_PORT:-5434}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U themis_app -d themis_app"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+  seed:
+    build:
+      context: .
+      dockerfile: seed/Dockerfile
+    environment:
+      TARGET_DATABASE_URL: postgresql://themis_admin:${POSTGRES_ADMIN_PASSWORD:-themis_local_admin}@target-db:5432/themis_target
+      THEMIS_ANALYTICS_GRANTS_SQL: /app/infra/target-db/sql/30_analytics_grants.sql
+    depends_on:
+      target-db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      TARGET_DATABASE_URL: postgresql://ask_readonly:${ASK_READONLY_PASSWORD:-themis_local_readonly}@target-db:5432/themis_target
+      APP_DATABASE_URL: postgresql://themis_app:${APP_DB_PASSWORD:-themis_local_app}@app-db:5432/themis_app
+    depends_on:
+      target-db:
+        condition: service_healthy
+      app-db:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  target_db_data:
+  app_db_data:
