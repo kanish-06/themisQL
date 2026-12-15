@@ -12,8 +12,17 @@ dependencies = [
   "psycopg[binary]>=3.2",
   "pydantic>=2.9",
   "pydantic-settings>=2.6",
+  "themis-core",
+  "themis-llm",
   "uvicorn[standard]>=0.32",
 ]
+
+[project.scripts]
+themis-ask = "themis_api.cli:main"
+
+[tool.uv.sources]
+themis-core = { workspace = true }
+themis-llm = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/themis_api"]

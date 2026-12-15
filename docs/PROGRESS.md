@@ -4,9 +4,9 @@ _Updated 2026-12-15. Fresh-session handoff: no chat history is needed._
 
 ## 1. Status
 
-**M0 Foundations is implemented and provisionally green.** **M1 Part A is implemented locally and green, stopped for review (uncommitted); the LLM provider is OpenAI-compatible with Gemini's free tier as the default target.** M1 Part B has not started. Existing M0 code is committed through `f0155c6`.
+**M0 Foundations and M1 Part A are committed and green** (Part A at `3219a83`). **M1 Part B Steps 1–6 are implemented locally and verified (uncommitted); Steps 7–10 remain.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target.
 
-### M1 Part A delivered (uncommitted)
+### M1 Part A delivered (committed as `3219a83`)
 
 - **`themis_llm` (`llm/`):** typed `LLMClient` protocol plus `LLMRequest`/`LLMResponse` models and the fixed SQL JSON schema (`sql`, `tables_used`, `assumptions`). `OpenAICompatibleLLMClient` uses plain `httpx` against an OpenAI-compatible chat-completions endpoint (default target: Google Gemini free tier through Google AI Studio's OpenAI-compatible API), with temperature 0 and required `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL` (no defaults). It requests JSON-schema structured output, validates with Pydantic, performs one automatic reformat retry on invalid output, then raises `LLMInvalidOutputError`. HTTP 429/5xx responses retry with exponential backoff or `Retry-After`, and `LLM_MIN_INTERVAL_SECONDS` enforces a configurable minimum delay between request starts. On-disk cache is keyed by SHA-256 of canonical JSON over system prompt, user prompt, model, base URL host, temperature and output schema; writes are atomic; corrupt entries count as misses; default directory is `~/.cache/themisql/llm`, overridable by `THEMIS_LLM_CACHE_DIR` or injected `Path`. Gemini example values are documented in `llm/README.md` and `.env.example` as unverified placeholders. Unit tests use a fake client and a stub HTTP client only — no live API calls or real credentials.
 - **`themis_core.config`:** `SchemaMode` (`full_ddl`, future `pruned`) and frozen `PipelineConfig` with the C0 preset only (`full_ddl`, `False`, `False`, `False`). Any non-C0 setting raises `PipelineConfigNotImplementedError`; unknown modes raise `ValueError`.
@@ -14,24 +14,30 @@ _Updated 2026-12-15. Fresh-session handoff: no chat history is needed._
 - **Draft cases:** `eval/cases/m1_draft.yaml` has 12 answer-type `dev` cases, all `unvalidated`: 3 single-table, 5 multi-join, 4 trap-dependent (integer cents + `stat_cd`, `is_test`, refund fan-out, UTC vs local date). Exactly one case (`m1_recent_products_top5`) is `order_sensitive: true`; all top-N cases have deterministic tie-breakers and every case has trap/why-correct notes.
 - **Packaging:** `llm` and `eval` added as workspace packages (`themis-llm`, `themis-eval`), root pytest/mypy paths updated, `uv.lock` refreshed with `httpx` and `pyyaml` (`anthropic` removed). No Compose, backend, seed, infra, existing tests or CI files changed.
 
-### Checks that passed locally
+### M1 Part B Steps 1–6 delivered (uncommitted)
 
-- `uv run ruff format --check .`
-- `uv run ruff check .`
-- `uv run mypy` (36 files)
-- `uv run pytest -m "not integration"` — **93 passed** (87 new tests: 10 config, 43 LLM, 34 eval, plus the prior 6; integration tests deselected)
-- `uv sync --locked --all-packages`
-- `docker-compose -f compose.yaml config --quiet` using a standalone Compose binary (no daemon)
-- Locked production sync (`uv sync --locked --no-dev --all-packages`) and imports of all three packages
-- Local PostgreSQL 16.2 (via `pgserver`, since Docker is absent here): `bootstrap.sh`, schema load, seed load, grants, golden aggregates, and all **7 integration test bodies** passed using a temporary non-Docker fixture; `/healthz` and `/readyz` returned HTTP 200.
+- **`themis_core.role_settings` (`core/src/themis_core/role_settings.py`):** resolves `ASK_READONLY_STATEMENT_TIMEOUT` from explicit value → env → `THEMIS_ROLE_SETTINGS_FILE` → `infra/target-db/role_settings.env`, with strict PostgreSQL-duration validation. The `3s` constant remains single-sourced in that file; Compose injects it into the API via `env_file`.
+- **`themis_core.executor` (`executor.py`):** minimal read-only executor for `TARGET_DATABASE_URL`. Every call runs explicit `BEGIN READ ONLY`, `SET LOCAL statement_timeout`, `fetchmany(max_rows + 1)` for truncation detection, and unconditional `ROLLBACK`/close in `finally`. Module and function docstrings state **UNSAFE BEYOND LOCALHOST** because the AST guardrail engine is not built until M2.
+- **`themis_core.schema` (`schema.py`):** introspects `analytics` views, column names/types/comments from `pg_catalog`, renders deterministic synthetic full DDL for C0, and computes a SHA-256 schema fingerprint. View bodies/`warehouse` references are not exposed.
+- **`themis_llm.prompts` (`llm/src/themis_llm/prompts.py`):** deterministic system/user prompt assembly instructing the model to return exactly `{sql, tables_used, assumptions}` with one read-only analytics query. No dynamic dates or timestamps, so prompt hashes/cache keys are reproducible.
+- **`themis_core.pipeline` (`pipeline.py`):** shared C0 path used by `/ask` and (next) the eval runner: full DDL → `LLMClient` → executor, returning SQL, rows, truncation, latencies, schema/prompt hashes, model/host, C0 config and statement timeout.
+- **`themis_api.ask` / `themis_api.cli` (`ask.py`, `cli.py`):** `POST /ask` returns structured JSON with SQL, rows, truncation, latency and provenance; `themis-ask` runs remote `/ask` or `--local` in-process C0. API `Decimal` values serialize as strings and dates as ISO-8601 (`row_encoding` in provenance).
+- **Compose/API wiring:** API receives the role statement timeout, `ASK_MAX_ROWS` (default 200) and pass-through `LLM_*` values; the LLM response cache is a named volume at `/home/themis/.cache/themisql/llm`. Without LLM env, `/healthz`/`/readyz` stay up and `/ask` returns a structured 503 `llm_not_configured`.
+- **Still open:** Steps 7–10 — execute/validate every gold SQL twice against the seeded DB and update `validation_status`, wire the eval baseline runner, run the first live C0 baseline with cached LLM responses, and record metrics here.
 
-### Docker-only checks still pending
+### Checks that passed locally (M1 Part B Steps 1–6)
 
-The assistant's sandbox has no Docker CLI/socket and no passwordless sudo, so these are **not yet verified** (the user is running them):
-
-- Real stack boot: `docker compose up --build`
-- Real testcontainers run: `uv run pytest -m integration` — expect **7 passed**
-- GitHub Actions CI green (both quality and integration jobs)
+- `uv lock` / `uv sync --locked --all-packages` — 63 packages, **no external version changes**; Faker/NumPy/tzdata pins preserved.
+- `uv run pytest seed/tests/test_generator.py -q` — **5 passed**; committed SHA-256 determinism digest intact.
+- `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy` — clean (52 files).
+- `uv run pytest -m "not integration"` — **144 passed**, 14 deselected.
+- `uv run pytest -m integration` — **14 passed** using real testcontainers/PostgreSQL 16.
+- `docker compose config --quiet` — OK.
+- `docker compose up --build -d` — target-db/app-db/api healthy; seed exited 0 with the expected summary.
+- `curl -fsS http://127.0.0.1:8000/readyz` — HTTP 200 `{"status":"ok","databases":{"target_db":true,"app_db":true}}`.
+- Offline `POST /ask` without LLM env — structured HTTP 503 `llm_not_configured` (no live provider call).
+- Container probe — `ASK_READONLY_STATEMENT_TIMEOUT=3s`; LLM cache directory exists and is writable by the `themis` user.
+- GitHub Actions CI has not been re-run since these changes.
 
 ### Expected values
 
@@ -42,12 +48,13 @@ The assistant's sandbox has no Docker CLI/socket and no passwordless sudo, so th
 
 ## 2. Decisions and deviations from `themis-ql-plan.md`
 
-- **§5.3 correction applied (uncommitted):** the privilege model is the DB-side boundary. Role-level GUCs (`statement_timeout`, `default_transaction_read_only`, etc.) are session-settable defaults and defense in depth, not a tamper-proof sandbox. The privilege test runs `SET default_transaction_read_only = off` and still expects INSERT/UPDATE/DELETE/DROP/CREATE to fail with SQLSTATE `42501`. Catalog probes (`pg_catalog`/`information_schema`) cannot be revoked from a normal role without breaking PostgreSQL; that protection belongs to the future AST guardrail layer.
+- **§5.3 correction applied:** the privilege model is the DB-side boundary. Role-level GUCs (`statement_timeout`, `default_transaction_read_only`, etc.) are session-settable defaults and defense in depth, not a tamper-proof sandbox. The privilege test runs `SET default_transaction_read_only = off` and still expects INSERT/UPDATE/DELETE/DROP/CREATE to fail with SQLSTATE `42501`. Catalog probes (`pg_catalog`/`information_schema`) cannot be revoked from a normal role without breaking PostgreSQL; that protection belongs to the future AST guardrail layer.
 - **Role settings:** `ask_readonly` has LOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, NOREPLICATION, NOBYPASSRLS, CONNECTION LIMIT 10; only CONNECT on the database, USAGE on `analytics`, SELECT on its views. GUC defaults: `default_transaction_read_only=on`, `statement_timeout=3s`, `lock_timeout=1s`, `idle_in_transaction_session_timeout=5s`, `temp_file_limit=64MB`, `work_mem=8MB`, `search_path=analytics, pg_catalog`. PUBLIC defaults are revoked on the database, `public`, and both schemas. The password is injected from env; no secret is committed.
-- **Statement-timeout single source:** `ASK_READONLY_STATEMENT_TIMEOUT=3s` lives in `infra/target-db/role_settings.env`. `bootstrap.sh` passes it as a psql variable to `infra/target-db/sql/10_roles.sql`; `tests/integration/integration_support.py` reads the same file for the timeout test and settings assertion.
+- **Statement-timeout single source:** `ASK_READONLY_STATEMENT_TIMEOUT=3s` lives in `infra/target-db/role_settings.env`. `bootstrap.sh` passes it as a psql variable to `infra/target-db/sql/10_roles.sql`; `tests/integration/integration_support.py` reads the same file for the timeout test and settings assertion; `themis_core.role_settings` reads it from the environment (injected by Compose) or the file (local dev) for executor `SET LOCAL`.
 - **Lifecycle:** `infra/target-db/bootstrap.sh` creates role and schemas only on fresh init (CREATE ROLE is intentionally not idempotent). The one-shot `seed` service runs every `up`, drops/recreates `warehouse` and `analytics`, COPYs rows, recreates views, reapplies `30_analytics_grants.sql`, and runs `ANALYZE`.
 - **Naming/layout:** project `themisQL`, Compose project `themisql`; workspace `themisql-workspace`; distributions/packages `themis-api`/`themis_api`, `themis-core`/`themis_core`, `themis-seed`/`themis_seed`. `compose.yaml` is at repo root (not `infra/`). Host ports: API 8000, target DB 5433, app DB 5434; bound to 127.0.0.1. `.env.example` has local-only defaults and Compose boots without `.env`.
-- **Images/services:** target `postgres:16.16-bookworm`; app `pgvector/pgvector:0.8.7-pg16-bookworm`; app-db initializer only enables `vector` (no app tables/migrations yet). API only exposes `/healthz` (liveness) and `/readyz` (SELECT 1 against both DBs with short timeouts). Seed uses a pinned deterministic generator; no binary `pg_dump` is committed.
+- **Images/services:** target `postgres:16.16-bookworm`; app `pgvector/pgvector:0.8.7-pg16-bookworm`; app-db initializer only enables `vector` (no app tables/migrations yet). API exposes `/healthz` (liveness), `/readyz` (SELECT 1 against both DBs with short timeouts) and the M1 Part B `POST /ask`; without LLM env, `/ask` returns a structured 503. Seed uses a pinned deterministic generator; no binary `pg_dump` is committed.
+- **M1 Part B executor/prompt boundary:** the executor is explicitly **UNSAFE BEYOND LOCALHOST**. It uses `autocommit=True` plus explicit `BEGIN READ ONLY`, applies the single-source `SET LOCAL statement_timeout`, fetches `max_rows + 1` (default cap 200 for `/ask`), and always rolls back. It does not parse, rewrite, LIMIT-inject or allow-list SQL; those are M2. Prompts are advisory and full-DDL-only for C0; schema introspection reads catalog metadata through the same `ask_readonly` role.
 - **Seed v0 preset:** only `small`, seed `20240101`, fixed 2024-01-01..2024-12-31 local window, timezone `America/New_York`, 50k orders, 18k customers, 160 products, 12 categories, 6k subscriptions. Ten tables/views: `categories`, `products`, `customers`, `orders`, `order_items`, `refunds`, `plans`, `subscriptions`, `subscription_events`, `shipments`.
 - **Traps included and visible:** integer-cent money; legacy status codes (`orders.stat_cd` P/S/C/X, revenue only C/S; `subscriptions.stat_cd` A/P/C); `is_test` accounts remain visible in views and must be filtered (352 visible test customers, 921 visible test orders); soft-deleted customers and all dependent rows hidden from views (562 raw deleted customers, 4036 hidden orders; curated orders 45964); partial/multiple refunds (571 curated multi-refund items; refund cap is enforced by generator/unit test, not a cross-row DB constraint); UTC vs local date mismatch (18866 curated orders); deprecated `revenue_old_cents` exposed with comments but wrong; PII (email/name) exists only in raw `warehouse`, excluded from `analytics`.
 - **Deferred to seed v1:** merged customers (`merged_into`), multi-currency, promo codes, inventory, marketing/web events (large table), distractor tables, large preset and committed `pg_dump`.
@@ -68,12 +75,24 @@ docker compose ps                      # target-db/app-db/api healthy; seed exit
 docker compose logs seed               # prints seed summary, no secrets
 curl http://127.0.0.1:8000/healthz
 curl http://127.0.0.1:8000/readyz
+
+# C0 /ask requires LLM_BASE_URL, LLM_API_KEY and LLM_MODEL in .env or the shell.
+# Without them the API still starts and /ask returns a structured 503.
+curl -fsS -X POST http://127.0.0.1:8000/ask \
+  -H 'content-type: application/json' \
+  -d '{"question":"How many products are in the catalog?"}'
+
+# Bare CLI: remote /ask, or in-process C0 with --local (needs DB + LLM env).
+uv run themis-ask "How many products are in the catalog?"
+uv run themis-ask --local "How many products are in the catalog?"
+
 docker compose exec target-db psql -U ask_readonly -d themis_target \
   -c "select count(*) from analytics.orders"   # 45964
 ```
 
 Reset the stack (and re-run first-time DB bootstrap): `docker compose down -v`.
 Custom passwords/ports: copy `.env.example` to `.env`; URLs must URL-encode special characters if changed.
+`POST /ask` caps rows at `ASK_MAX_ROWS` (default 200) and reports truncation. It is local-only in M1 because the AST guardrail does not exist until M2; do not expose it beyond localhost. LLM responses are cached in the `themis_llm_cache` volume.
 
 Manual seed against a host-reachable target DB as owner/admin (not `ask_readonly`):
 
@@ -97,16 +116,18 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
 
 ## 4. Known gaps and risks (not fixed)
 
-- Compose boot, Dockerfiles, testcontainers fixture, and GitHub Actions have not been executed in the assistant sandbox; only static config and local-Postgres equivalents were checked. First real Docker run may expose container startup/mount/healthcheck issues.
-- DB-side security: role GUC defaults can be reset by any session that can run arbitrary SQL; catalog reads remain possible for the role. Executor-level `BEGIN READ ONLY`, `SET LOCAL`, AST rejection of `SET`/stacked statements, and app-side query cancellation are M2/M3 work, not built.
+- Compose boot, Dockerfiles and the testcontainers fixture are now verified on this machine. **GitHub Actions CI has not been re-run** since the Part B changes.
+- DB-side security: role GUC defaults can be reset by any session that can run arbitrary SQL; catalog reads remain possible for the role. The M1 executor now does explicit `BEGIN READ ONLY`, `SET LOCAL statement_timeout` and `ROLLBACK`, but AST rejection of `SET`/stacked/catalog SQL, LIMIT rewriting and app-side query cancellation remain M2/M3 work.
 - `/readyz` is only a bounded `SELECT 1`; no connection pooling, auth, rate limiting, or audit store yet. TestClient emits a non-failing Starlette/httpx deprecation warning in this environment.
 - Seed v0 does not include the v1 traps listed above. Refund caps are not enforced by a DB constraint. 18,866 of 45,964 curated orders (41%) differ between UTC date and local date because evening hours are weighted heavily; this is documented, not a bug, but adjust generator + golden if a lower rate is wanted.
 - Golden values/digest depend on pinned Faker/NumPy/tzdata behavior; lock upgrades need explicit review. Bootstrap is not idempotent on a reused volume.
 - CI actions use major-version tags (not SHA-pinned), and the testcontainer helper uses generic `DockerContainer` plus `exec` to run `bootstrap.sh`; verify the fixture on a real Docker host.
-- **M1 Part A is uncommitted and awaiting review.** Draft cases are structurally checked and marked `unvalidated`; their SQL has not yet been executed against the seeded DB (M1 Part B). The comparator, loader, result records and report generator are standalone modules not yet wired to a runner, and no `sqlglot`/`pglast` dependencies have been added.
-- **M1 Part A LLM tests do not call the network**, and `OpenAICompatibleLLMClient` has not been exercised against a live Gemini/OpenAI-compatible endpoint or real model output; the documented Gemini base URL and model name are unverified. Structured-output support and `Retry-After` behavior depend on the provider honoring the OpenAI-compatible request shape. Prompt templates and schema introspection are explicitly out of scope for this part.
+- **M1 Part A is committed as `3219a83`; M1 Part B Steps 1–6 are uncommitted and awaiting review.** Draft cases are structurally checked and still marked `unvalidated`: their SQL has not yet been executed against the seeded DB, and `themis_eval` still has no runner/baseline wiring. No `sqlglot`/`pglast` dependencies have been added.
+- **No live LLM call has been made.** `/ask` was only exercised offline (structured 503 when LLM env is absent). `OpenAICompatibleLLMClient` and the new prompts have not been run against Gemini or any real endpoint; the documented Gemini base URL/model and JSON-schema `response_format` support remain unverified. `LLMResponse` has no token-usage fields, so eval token/cost fields will stay `None` until extended.
+- Working tree also shows `D  temp.txt` (a staged deletion) that was not produced by any git write command in this session; review it before committing.
 
 ## 5. Next steps
 
-1. **Review M1 Part A (done, stopped here):** inspect `themis_llm`, `themis_core.config`, `themis_eval` (schema/loader/comparator/records/report), `eval/cases/m1_draft.yaml`, packaging/`uv.lock`; rerun `uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest -m "not integration"`.
-2. **M1 Part B (only after user confirms Compose/testcontainers/CI are green and Part A review):** executor, `/ask` endpoint, gold-SQL validation against the seeded DB, draft-case validation, and the first C0 baseline run/recorded number. No UI/cost gate/repair loop yet.
+1. **Review M1 Part B Steps 1–6 (done locally, stopped here):** inspect `core/src/themis_core/{role_settings,executor,schema,pipeline}.py`, `llm/src/themis_llm/prompts.py`, `apps/api/src/themis_api/{ask,cli}.py`, `main.py`, `compose.yaml`, tests and `uv.lock`; rerun the quality/integration commands above.
+2. **Steps 7–8 (immediate next):** add the eval validation runner that executes every gold SQL twice against the seeded `analytics` views, requires clean+identical results, and updates `eval/cases/m1_draft.yaml` `validation_status` to `validated`; then add the baseline runner and execute the first live C0 run against the configured Gemini endpoint with response caching, saving Markdown + JSONL reports to `eval/reports/`.
+3. **Steps 9–10:** rerun full quality gates, record C0 strict/lenient accuracy, valid-SQL rate, latency and caveats in this file. No UI, cost gate or repair loop yet.

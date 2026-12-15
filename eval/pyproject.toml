@@ -5,12 +5,18 @@ build-backend = "hatchling.build"
 [project]
 name = "themis-eval"
 version = "0.1.0"
-description = "themisQL benchmark cases, result-set comparator and reports"
+description = "themisQL benchmark cases, result-set comparator, runner and reports"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "pydantic>=2.9",
   "pyyaml>=6.0",
+  "themis-core",
+  "themis-llm",
 ]
+
+[tool.uv.sources]
+themis-core = { workspace = true }
+themis-llm = { workspace = true }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/themis_eval"]

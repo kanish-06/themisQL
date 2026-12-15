@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     target_database_url: SecretStr = Field(validation_alias="TARGET_DATABASE_URL")
     app_database_url: SecretStr = Field(validation_alias="APP_DATABASE_URL")
     db_connect_timeout_seconds: int = Field(default=2, ge=1, le=30)
+    ask_max_rows: int = Field(default=200, ge=1, le=10_000, validation_alias="ASK_MAX_ROWS")
 
 
 @lru_cache(maxsize=1)

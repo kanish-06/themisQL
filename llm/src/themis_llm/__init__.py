@@ -19,6 +19,7 @@ from themis_llm.models import (
     LLMResponse,
     LLMResponseError,
 )
+from themis_llm.prompts import SYSTEM_PROMPT, build_c0_prompts, build_user_prompt
 
 __all__ = [
     "API_KEY_ENV",
@@ -26,6 +27,7 @@ __all__ = [
     "MIN_INTERVAL_ENV",
     "MODEL_ENV",
     "SQL_OUTPUT_SCHEMA",
+    "SYSTEM_PROMPT",
     "LLMClient",
     "LLMConfigurationError",
     "LLMHTTPError",
@@ -36,6 +38,8 @@ __all__ = [
     "LLMResponseError",
     "OpenAICompatibleLLMClient",
     "ResponseCache",
+    "build_c0_prompts",
     "build_cache_key",
+    "build_user_prompt",
     "resolve_cache_dir",
 ]

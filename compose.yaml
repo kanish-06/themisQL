@@ -60,9 +60,19 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+    env_file:
+      - ./infra/target-db/role_settings.env
     environment:
       TARGET_DATABASE_URL: postgresql://ask_readonly:${ASK_READONLY_PASSWORD:-themis_local_readonly}@target-db:5432/themis_target
       APP_DATABASE_URL: postgresql://themis_app:${APP_DB_PASSWORD:-themis_local_app}@app-db:5432/themis_app
+      ASK_MAX_ROWS: ${ASK_MAX_ROWS:-200}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_MIN_INTERVAL_SECONDS: ${LLM_MIN_INTERVAL_SECONDS:-0}
+      THEMIS_LLM_CACHE_DIR: /home/themis/.cache/themisql/llm
+    volumes:
+      - themis_llm_cache:/home/themis/.cache/themisql/llm
     depends_on:
       target-db:
         condition: service_healthy
@@ -88,3 +98,4 @@ services:
 volumes:
   target_db_data:
   app_db_data:
+  themis_llm_cache:

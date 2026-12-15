@@ -16,7 +16,8 @@ COPY . /app
 RUN uv sync --frozen --no-dev --all-packages
 
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin themis \
-    && chown -R themis:themis /app
+    && mkdir -p /home/themis/.cache/themisql/llm \
+    && chown -R themis:themis /app /home/themis
 
 ENV PATH="/app/.venv/bin:$PATH"
 

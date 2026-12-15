@@ -1,9 +1,10 @@
 # themisQL LLM layer
 
 `themis_llm` implements the typed `LLMClient` interface, an
-`OpenAICompatibleLLMClient` for OpenAI-compatible chat-completions endpoints and
-an on-disk response cache. The default target is Google's free Gemini API via its
-OpenAI-compatible endpoint. No provider credentials or defaults are committed.
+`OpenAICompatibleLLMClient` for OpenAI-compatible chat-completions endpoints, an
+on-disk response cache and deterministic C0 prompt assembly. The default target
+is Google's free Gemini API via its OpenAI-compatible endpoint. No provider
+credentials or defaults are committed.
 
 ## Configuration
 
@@ -44,6 +45,23 @@ clock and sleep function for tests.
   cache key is the SHA-256 of canonical JSON over system prompt, user prompt,
   model, base URL host, temperature and output schema. Corrupt entries count as
   misses.
+
+## Prompt assembly (`prompts.py`)
+
+`build_c0_prompts(question, ddl)` returns a frozen `LLMRequest` for the C0
+baseline (`temperature=0`). It combines the fixed `SYSTEM_PROMPT` with a user
+prompt containing the question and full analytics DDL.
+
+- The system prompt requires exactly one read-only PostgreSQL query over the
+  curated `analytics` schema and the JSON keys `sql`, `tables_used` and
+  `assumptions`; it forbids DML/DDL, transaction commands, multiple statements
+  and non-analytics schemas.
+- Output is requested as JSON-schema structured output and validated with
+  Pydantic by the client.
+- Prompt text is deterministic: no timestamps, random values or live dates. It is
+  part of the cache key via the system/user prompt fields.
+- Prompts are advisory only. The untrusted output is not executed safely until
+  the M2 guardrail engine exists; the M1 executor is localhost-only.
 
 ## Tests
 
