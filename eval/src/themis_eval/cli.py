@@ -20,7 +20,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG, C1_CONFIG
+from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG, C1_CONFIG, C2_CONFIG
 from themis_core.executor import DEFAULT_MAX_ROWS
 from themis_core.role_settings import load_statement_timeout
 from themis_llm import LLMConfigurationError, OpenAICompatibleLLMClient
@@ -90,9 +90,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_common_case_arguments(baseline)
     baseline.add_argument(
         "--config",
-        choices=["c0", "c1"],
+        choices=["c0", "c1", "c2"],
         default="c0",
-        help="pipeline config preset: c0 (full_ddl) or c1 (pruned) (default: %(default)s)",
+        help=(
+            "pipeline config preset: c0 (full_ddl), c1 (pruned), "
+            "or c2 (pruned + glossary) (default: %(default)s)"
+        ),
     )
     baseline.add_argument(
         "--app-database-url",
@@ -189,15 +192,22 @@ def _run_baseline(args: argparse.Namespace) -> int:
         return 2
 
     # Select config preset
-    config = C1_CONFIG if args.config == "c1" else C0_REPAIR_CONFIG if args.repair else C0_CONFIG
-
-    # Resolve app_database_url for C1
-    app_database_url = None
     if args.config == "c1":
+        config = C1_CONFIG
+    elif args.config == "c2":
+        config = C2_CONFIG
+    elif args.repair:
+        config = C0_REPAIR_CONFIG
+    else:
+        config = C0_CONFIG
+
+    # Resolve app_database_url for C1 and C2 (both need pruned schema)
+    app_database_url = None
+    if args.config in ("c1", "c2"):
         app_database_url = args.app_database_url or os.environ.get("APP_DATABASE_URL")
         if not app_database_url:
             print(
-                "APP_DATABASE_URL is required for --config c1 "
+                f"APP_DATABASE_URL is required for --config {args.config} "
                 "(pass --app-database-url or set APP_DATABASE_URL)",
                 file=sys.stderr,
             )

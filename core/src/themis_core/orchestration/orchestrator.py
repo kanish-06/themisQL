@@ -30,7 +30,7 @@ from themis_llm import (
     build_repair_prompts,
 )
 
-from themis_core.config import C0_CONFIG, PipelineConfig
+from themis_core.config import C0_CONFIG, PipelineConfig, SchemaMode
 from themis_core.executor import (
     DEFAULT_MAX_ROWS,
     ExecutionError,
@@ -64,10 +64,12 @@ from themis_core.orchestration.stages import (
     CostCheckHook,
     CostVerdict,
     FullDdlContextBuilder,
+    GlossaryAwareContextBuilder,
     NoOpTriage,
     PassThroughCostCheck,
     PassThroughPresenter,
     Presenter,
+    PrunedContextBuilder,
     TriageHook,
     TriageKind,
     execution_presentation_input,
@@ -76,6 +78,7 @@ from themis_core.orchestration.state_machine import RunState, StateMachine
 from themis_core.pipeline import DriftCheckConfig, PipelineResult, PipelineStatus
 from themis_core.role_settings import StatementTimeout, load_statement_timeout
 from themis_core.schema import SchemaSnapshot
+from themis_core.semantic.conformance import check_conformance, conformance_to_failure
 
 DEFAULT_INFRA_MAX_ATTEMPTS = 3
 DEFAULT_INFRA_BASE_BACKOFF_SECONDS = 0.25
@@ -91,6 +94,7 @@ def run_orchestrated(
     max_rows: int = DEFAULT_MAX_ROWS,
     statement_timeout: StatementTimeout | str | None = None,
     schema_snapshot: SchemaSnapshot | None = None,
+    app_database_url: str | None = None,
     execute: ExecuteReadOnly | None = None,
     request_id: str | None = None,
     audit_store: AuditStore | None = None,
@@ -128,10 +132,25 @@ def run_orchestrated(
     )
     executor = execute if execute is not None else execute_readonly
     triage_hook = triage or NoOpTriage()
-    context_hook = context_builder or FullDdlContextBuilder(
-        target_database_url,
-        snapshot=schema_snapshot,
-    )
+    if context_builder is not None:
+        context_hook = context_builder
+    elif config.glossary and app_database_url:
+        context_hook = GlossaryAwareContextBuilder(
+            target_database_url,
+            app_database_url,
+            snapshot=schema_snapshot,
+        )
+    elif config.schema_mode is SchemaMode.PRUNED and app_database_url:
+        context_hook = PrunedContextBuilder(
+            target_database_url,
+            app_database_url,
+            snapshot=schema_snapshot,
+        )
+    else:
+        context_hook = FullDdlContextBuilder(
+            target_database_url,
+            snapshot=schema_snapshot,
+        )
     cost_hook = cost_check or PassThroughCostCheck()
     presenter_hook = presenter or PassThroughPresenter()
     model = str(getattr(llm_client, "model", "unknown"))
@@ -573,6 +592,90 @@ def run_orchestrated(
             )
 
         assert isinstance(validated, ValidatedSQL)
+
+        # M5: Conformance check against metric bindings (only if glossary enabled).
+        # This runs inside the single VALIDATE state entered above for this attempt.
+        if config.glossary and context.metric_bindings is not None:
+            conformance_report = check_conformance(
+                validated.sql,
+                context.metric_bindings,
+                context.snapshot,
+            )
+            if conformance_report.has_failures():
+                conformance_failure = conformance_to_failure(conformance_report)
+                assert conformance_failure is not None, (
+                    "conformance_to_failure should not return None when report has failures"
+                )
+                failure = conformance_failure
+                last_failure = failure
+                attempt = AttemptRecord(
+                    request_id=resolved_request_id,
+                    attempt_number=attempt_number,
+                    prompt_hash=prompt_hash,
+                    raw_sql=raw_sql,
+                    validated_sql=validated.sql,
+                    failure_class=failure.failure_class,
+                    sanitized_error=failure.sanitized_error,
+                    guardrail_report=validated.report.to_dict(),
+                    latency_ms=(time.perf_counter() - attempt_started) * 1000.0,
+                    sql_fingerprint=sql_fingerprint,
+                    llm_latency_ms=llm_latency_ms,
+                )
+                attempts.append(attempt)
+                audit.record_attempt(attempt)
+
+                decision = ledger.reserve_repair(failure, attempt_number=attempt_number)
+                if config.repair and decision.allowed:
+                    prompt = build_repair_prompts(
+                        question,
+                        raw_sql,
+                        failure.class_name,
+                        failure.sanitized_error,
+                        context.ddl,
+                        attempt_number=attempt_number + 1,
+                        max_attempts=max_generation_attempts,
+                    )
+                    attempt_number += 1
+                    continue
+
+                machine.transition(
+                    RunState.REJECTED_UNSAFE,
+                    attempt_number=attempt_number,
+                    detail=failure.sanitized_error,
+                    payload={
+                        "failure_class": failure.class_name,
+                        "error_code": failure.error_code,
+                        "repair_reason": decision.reason.value,
+                    },
+                )
+                return _finish(
+                    question=question,
+                    status=PipelineStatus.REJECTED_UNSAFE,
+                    terminal=RunState.REJECTED_UNSAFE,
+                    machine=machine,
+                    audit=audit,
+                    request_id=resolved_request_id,
+                    config=config,
+                    max_rows=max_rows,
+                    timeout=timeout,
+                    schema_fingerprint=context.schema_fingerprint,
+                    prompt_hash=initial_prompt_hash,
+                    model=model,
+                    base_url_host=base_url_host,
+                    started=started,
+                    llm_latency_ms=llm_latency_total,
+                    execution_latency_ms=None,
+                    attempts=tuple(attempts),
+                    response=response,
+                    execution=None,
+                    validated=validated,
+                    guardrail_report=validated.report,
+                    error=failure.sanitized_error,
+                    error_code=failure.error_code,
+                    warnings=(),
+                    drift_warnings=(),
+                )
+
         machine.transition(
             RunState.COST_CHECK,
             attempt_number=attempt_number,

@@ -5,6 +5,7 @@ from themis_core.config import (
     C0_CONFIG,
     C0_REPAIR_CONFIG,
     C1_CONFIG,
+    C2_CONFIG,
     PipelineConfig,
     PipelineConfigNotImplementedError,
     SchemaMode,
@@ -30,10 +31,8 @@ def test_config_is_frozen() -> None:
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"glossary": True},
         {"cost_gate": True},
-        {"glossary": True, "repair": True, "cost_gate": True},
-        {"schema_mode": SchemaMode.PRUNED, "glossary": True},
+        {"repair": True, "cost_gate": True},
         {"schema_mode": SchemaMode.PRUNED, "cost_gate": True},
     ],
 )
@@ -80,10 +79,14 @@ def test_pruned_schema_mode_is_now_supported() -> None:
     assert config.cost_gate is False
 
 
-def test_glossary_still_raises_not_implemented() -> None:
-    """Glossary (M5) still raises."""
-    with pytest.raises(PipelineConfigNotImplementedError, match="glossary"):
-        PipelineConfig(schema_mode=SchemaMode.PRUNED, glossary=True)
+def test_glossary_now_supported_in_c2() -> None:
+    """M5 enables glossary support (C2 preset)."""
+    config = PipelineConfig.c2()
+    assert config.schema_mode is SchemaMode.PRUNED
+    assert config.glossary is True
+    assert config.repair is False
+    assert config.cost_gate is False
+    assert config == C2_CONFIG
 
 
 def test_cost_gate_still_raises_not_implemented() -> None:

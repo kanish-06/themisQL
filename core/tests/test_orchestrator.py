@@ -7,7 +7,12 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG
+from themis_core.config import (
+    C0_CONFIG,
+    C0_REPAIR_CONFIG,
+    PipelineConfig,
+    SchemaMode,
+)
 from themis_core.executor import ExecutionError, ExecutionResult
 from themis_core.guardrails import ValidatedSQL
 from themis_core.orchestration.attempts import AttemptRecord
@@ -19,7 +24,11 @@ from themis_core.orchestration.audit import (
 from themis_core.orchestration.events import TransitionEvent
 from themis_core.orchestration.failures import FailureClass
 from themis_core.orchestration.orchestrator import run_orchestrated
-from themis_core.orchestration.stages import TriageDecision, TriageKind
+from themis_core.orchestration.stages import (
+    ContextBuildResult,
+    TriageDecision,
+    TriageKind,
+)
 from themis_core.orchestration.state_machine import RunState
 from themis_core.pipeline import PipelineStatus
 from themis_core.role_settings import StatementTimeout
@@ -27,7 +36,11 @@ from themis_core.schema import (
     SchemaColumn,
     SchemaSnapshot,
     SchemaView,
+    render_full_ddl,
+    schema_fingerprint,
 )
+from themis_core.semantic.loader import load_all
+from themis_core.semantic.resolver import resolve_question
 from themis_llm import LLMRequest, LLMRequestError, LLMResponse
 
 TIMEOUT = StatementTimeout(raw="3s", seconds=3.0)
@@ -142,16 +155,90 @@ def _response(sql: str) -> LLMResponse:
     return LLMResponse(sql=sql, tables_used=["analytics.products"], assumptions=[])
 
 
+def _c2_snapshot() -> SchemaSnapshot:
+    return SchemaSnapshot(
+        views=(
+            SchemaView(
+                name="orders",
+                comment=None,
+                columns=(
+                    SchemaColumn(name="order_id", data_type="bigint", not_null=True, comment=None),
+                    SchemaColumn(
+                        name="customer_id", data_type="bigint", not_null=True, comment=None
+                    ),
+                    SchemaColumn(name="stat_cd", data_type="char", not_null=True, comment=None),
+                    SchemaColumn(name="is_test", data_type="boolean", not_null=True, comment=None),
+                ),
+            ),
+            SchemaView(
+                name="order_items",
+                comment=None,
+                columns=(
+                    SchemaColumn(
+                        name="order_item_id", data_type="bigint", not_null=True, comment=None
+                    ),
+                    SchemaColumn(name="order_id", data_type="bigint", not_null=True, comment=None),
+                    SchemaColumn(
+                        name="product_id", data_type="bigint", not_null=True, comment=None
+                    ),
+                    SchemaColumn(
+                        name="gross_amount_cents", data_type="bigint", not_null=True, comment=None
+                    ),
+                    SchemaColumn(
+                        name="discount_cents", data_type="bigint", not_null=True, comment=None
+                    ),
+                ),
+            ),
+            SchemaView(
+                name="refunds",
+                comment=None,
+                columns=(
+                    SchemaColumn(name="refund_id", data_type="bigint", not_null=True, comment=None),
+                    SchemaColumn(
+                        name="order_item_id", data_type="bigint", not_null=True, comment=None
+                    ),
+                    SchemaColumn(
+                        name="amount_cents", data_type="bigint", not_null=True, comment=None
+                    ),
+                ),
+            ),
+            SchemaView(
+                name="customers",
+                comment=None,
+                columns=(
+                    SchemaColumn(
+                        name="customer_id", data_type="bigint", not_null=True, comment=None
+                    ),
+                    SchemaColumn(name="is_test", data_type="boolean", not_null=True, comment=None),
+                ),
+            ),
+        )
+    )
+
+
+def _c2_context(question: str) -> ContextBuildResult:
+    snapshot = _c2_snapshot()
+    glossary, tables, examples = load_all()
+    bindings = resolve_question(question, glossary, tables, examples)
+    return ContextBuildResult(
+        snapshot=snapshot,
+        ddl=render_full_ddl(snapshot),
+        schema_fingerprint=schema_fingerprint(snapshot),
+        metric_bindings=bindings,
+    )
+
+
 def _run(
     llm: _SequenceLLM,
     executor: _SequenceExecutor,
     *,
     config: Any = C0_REPAIR_CONFIG,
     store: _RecordingAuditStore | None = None,
+    question: str = "How many products are there?",
     **kwargs: Any,
 ) -> Any:
     return run_orchestrated(
-        "How many products are there?",
+        question,
         target_database_url=DSN,
         llm_client=llm,
         config=config,
@@ -426,6 +513,65 @@ def test_triage_terminal_path_never_calls_llm() -> None:
     assert llm.requests == []
     assert store.requests[0].schema_fingerprint == ""
     assert store.outcomes[0].terminal_state is RunState.NEEDS_CLARIFICATION
+
+
+def test_c2_conformance_violation_repairs_with_single_validate_per_attempt() -> None:
+    store = _RecordingAuditStore()
+    violating_sql = """
+        SELECT SUM(oi.gross_amount_cents - oi.discount_cents) / 100.0 AS net_revenue
+        FROM analytics.order_items AS oi
+        JOIN analytics.orders AS o ON o.order_id = oi.order_id
+    """
+    compliant_sql = """
+        SELECT SUM(oi.gross_amount_cents - oi.discount_cents) / 100.0 AS net_revenue
+        FROM analytics.order_items AS oi
+        JOIN analytics.orders AS o ON o.order_id = oi.order_id
+        WHERE o.stat_cd IN ('C', 'S') AND o.is_test = false
+    """
+    llm = _SequenceLLM(_response(violating_sql), _response(compliant_sql))
+    executor = _SequenceExecutor(_execution())
+    config = PipelineConfig(
+        schema_mode=SchemaMode.PRUNED,
+        glossary=True,
+        repair=True,
+    )
+
+    result = _run(
+        llm,
+        executor,
+        config=config,
+        context_builder=_c2_context,
+        store=store,
+        question="What was net revenue?",
+    )
+
+    assert result.status is PipelineStatus.ANSWERED
+    assert result.terminal_state is RunState.DONE
+    assert len(llm.requests) == 2
+    assert len(result.attempts) == 2
+    first = result.attempts[0]
+    assert first.failure_class is FailureClass.POLICY_SCOPE
+    assert first.sanitized_error is not None
+    assert "Conformance violation" in first.sanitized_error
+    assert result.attempts[1].failure_class is None
+    assert "Conformance violation" in llm.requests[1].user_prompt
+    assert "Attempt: 2 of 3" in llm.requests[1].user_prompt
+    assert [event.to_state for event in result.events] == [
+        RunState.RECEIVED,
+        RunState.TRIAGE,
+        RunState.CONTEXT_BUILD,
+        RunState.GENERATE,
+        RunState.VALIDATE,
+        RunState.GENERATE,
+        RunState.VALIDATE,
+        RunState.COST_CHECK,
+        RunState.EXECUTE,
+        RunState.PRESENT,
+        RunState.DONE,
+    ]
+    validate_events = [event for event in result.events if event.to_state is RunState.VALIDATE]
+    assert [event.attempt_number for event in validate_events] == [1, 2]
+    assert store.outcomes[0].terminal_state is RunState.DONE
 
 
 def test_c0_preset_is_single_shot_even_for_repairable_failure() -> None:

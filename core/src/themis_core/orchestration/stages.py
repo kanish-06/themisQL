@@ -2,6 +2,7 @@
 
 M3 runs the C0 implementations only. M4-M7 can replace a hook without changing
 the orchestrator's state machine or repair policy.
+M5 adds glossary-aware context building (C2 preset).
 """
 
 from __future__ import annotations
@@ -20,6 +21,11 @@ from themis_core.schema import (
     render_full_ddl,
     schema_fingerprint,
 )
+from themis_core.semantic import (
+    MetricBindings,
+    resolve_question,
+)
+from themis_core.semantic.loader import load_all
 
 
 class TriageKind(StrEnum):
@@ -58,6 +64,7 @@ class ContextBuildResult:
     snapshot: SchemaSnapshot
     ddl: str
     schema_fingerprint: str
+    metric_bindings: MetricBindings | None = None
 
 
 class ContextBuilder(Protocol):
@@ -119,6 +126,120 @@ class PrunedContextBuilder:
             ddl=pruned_ddl,
             schema_fingerprint=fp,
         )
+
+
+class GlossaryAwareContextBuilder:
+    """M5 context hook: pruned schema + glossary metric bindings + few-shot examples.
+
+    Used by C2 preset (pruned schema + glossary enabled, single shot).
+    Resolves question to metric bindings, injects required filters, default exclusions,
+    and top-k few-shot examples into the prompt DDL.
+    """
+
+    def __init__(
+        self,
+        target_database_url: str,
+        app_database_url: str,
+        *,
+        snapshot: SchemaSnapshot | None = None,
+        prune_config: PruneConfig | None = None,
+        glossary_path: str = "semantic/glossary.yaml",
+        tables_path: str = "semantic/tables.yaml",
+        examples_path: str = "semantic/examples.yaml",
+        top_k_examples: int = 3,
+    ) -> None:
+        self._target_database_url = target_database_url
+        self._app_database_url = app_database_url
+        self._snapshot = snapshot
+        self._prune_config = prune_config or PruneConfig()
+        self._glossary_path = glossary_path
+        self._tables_path = tables_path
+        self._examples_path = examples_path
+        self._top_k_examples = top_k_examples
+        # Load semantic catalogs once at init
+        self._glossary, self._tables_catalog, self._examples_bank = load_all(
+            glossary_path, tables_path, examples_path
+        )
+
+    def __call__(self, question: str) -> ContextBuildResult:
+        # Get pruned DDL from M4 retrieval
+        pruned_ddl, snapshot, fp = render_pruned_ddl_for_pipeline(
+            question=question,
+            app_dsn=self._app_database_url,
+            target_dsn=self._target_database_url,
+            prune_config=self._prune_config,
+        )
+        final_snapshot = self._snapshot or snapshot
+
+        # Resolve question to metric bindings
+        bindings = resolve_question(
+            question,
+            self._glossary,
+            self._tables_catalog,
+            self._examples_bank,
+            top_k_examples=self._top_k_examples,
+        )
+
+        # Inject glossary bindings into DDL as a DEFINITIONS block
+        enhanced_ddl = self._inject_glossary_into_ddl(pruned_ddl, bindings)
+
+        return ContextBuildResult(
+            snapshot=final_snapshot,
+            ddl=enhanced_ddl,
+            schema_fingerprint=fp,
+            metric_bindings=bindings,
+        )
+
+    def _inject_glossary_into_ddl(self, base_ddl: str, bindings: MetricBindings) -> str:
+        """Inject metric definitions, required filters, and few-shots
+        as a DEFINITIONS comment block.
+        """
+        if not bindings.has_metrics() and not bindings.top_k_examples:
+            return base_ddl
+
+        parts = [base_ddl, "", "-- ============================================================"]
+        parts.append("-- themisQL Metric Glossary Bindings (M5 / C2)")
+        parts.append("-- ============================================================")
+
+        if bindings.has_metrics():
+            parts.append("-- MATCHED METRICS:")
+            for mm in bindings.metrics:
+                m = mm.metric
+                parts.append(f"--   {m.id} ({m.name}) [{mm.match_type}]")
+                parts.append(f"--     grain: {m.grain}")
+                parts.append(f"--     expression: {m.expression}")
+                if m.canonical_filters:
+                    parts.append(f"--     canonical_filters: {', '.join(m.canonical_filters)}")
+                if m.allowed_dimensions:
+                    parts.append(f"--     allowed_dimensions: {', '.join(m.allowed_dimensions)}")
+                if m.caveats:
+                    parts.append(f"--     caveats: {m.caveats}")
+
+        if bindings.required_filters:
+            parts.append("-- REQUIRED FILTERS (must appear in query):")
+            for rf in bindings.required_filters:
+                parts.append(f"--   {rf}")
+
+        if bindings.default_exclusions:
+            parts.append("-- DEFAULT EXCLUSIONS (must appear in query):")
+            for de in bindings.default_exclusions:
+                parts.append(f"--   {de}")
+
+        if bindings.top_k_examples:
+            parts.append("-- FEW-SHOT EXAMPLES:")
+            for ex in bindings.top_k_examples:
+                parts.append(f"--   Q: {ex.question}")
+                parts.append(f"--   SQL: {ex.sql.replace(chr(10), ' ')}")
+
+        if bindings.ambiguities:
+            parts.append("-- AMBIGUITIES DETECTED (clarify if needed):")
+            for amb in bindings.ambiguities:
+                parts.append(
+                    f"--   term='{amb.term}' candidates={amb.candidates} reason={amb.reason}"
+                )
+
+        parts.append("-- ============================================================")
+        return "\n".join(parts)
 
 
 class CostVerdict(StrEnum):

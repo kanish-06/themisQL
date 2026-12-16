@@ -1,7 +1,9 @@
 """Pipeline configuration flags for benchmark ablations.
 
 M3 adds the full-DDL plus bounded-repair preset while keeping C0 single-shot.
-M4 enables PRUNED schema mode (C1 preset). Glossary and cost gate still raise.
+M4 enables PRUNED schema mode (C1 preset).
+M5 adds C2 preset: pruned schema + glossary enabled, single shot.
+Glossary and cost gate are now supported; cost gate still raises if enabled.
 """
 
 from dataclasses import dataclass
@@ -24,7 +26,8 @@ class PipelineConfig:
     """Configuration for one benchmark run.
 
     The defaults are the C0 baseline. ``repair=True`` is supported in M3;
-    pruned schema (C1) is supported in M4; glossary and cost gate raise.
+    pruned schema (C1) is supported in M4; glossary (C2) is supported in M5;
+    cost gate still raises if enabled.
     """
 
     schema_mode: SchemaMode = SchemaMode.FULL_DDL
@@ -40,8 +43,6 @@ class PipelineConfig:
         object.__setattr__(self, "schema_mode", mode)
 
         unsupported: list[str] = []
-        if self.glossary:
-            unsupported.append("glossary=True")
         if self.cost_gate:
             unsupported.append("cost_gate=True")
         if unsupported:
@@ -78,7 +79,18 @@ class PipelineConfig:
             cost_gate=False,
         )
 
+    @classmethod
+    def c2(cls) -> "PipelineConfig":
+        """Return the M5 C2 preset: pruned schema + glossary enabled, single shot."""
+        return cls(
+            schema_mode=SchemaMode.PRUNED,
+            glossary=True,
+            repair=False,
+            cost_gate=False,
+        )
+
 
 C0_CONFIG = PipelineConfig.c0()
 C0_REPAIR_CONFIG = PipelineConfig.c0_repair()
 C1_CONFIG = PipelineConfig.c1()
+C2_CONFIG = PipelineConfig.c2()

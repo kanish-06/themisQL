@@ -19,7 +19,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from themis_core.config import C0_CONFIG, C1_CONFIG, PipelineConfig
+from themis_core.config import C0_CONFIG, C1_CONFIG, C2_CONFIG, PipelineConfig
 from themis_core.executor import DEFAULT_MAX_ROWS, ExecutionResult, execute_readonly
 from themis_core.guardrails import validate_sql
 from themis_core.pipeline import PipelineResult, PipelineStatus, run_pipeline
@@ -196,6 +196,13 @@ def _config_label(config: PipelineConfig) -> str:
         and config.schema_mode.value == "pruned"
     ):
         return "C1 (pruned, glossary=off, repair=off, cost_gate=off)"
+    if config is C2_CONFIG or (
+        not config.repair
+        and config.glossary
+        and not config.cost_gate
+        and config.schema_mode.value == "pruned"
+    ):
+        return "C2 (pruned, glossary=on, repair=off, cost_gate=off)"
     return (
         f"Custom (schema={config.schema_mode.value}, "
         f"glossary={'on' if config.glossary else 'off'}, "
@@ -288,6 +295,9 @@ def _run_case(
         )
 
     try:
+        runner_kwargs: dict[str, object] = {}
+        if app_database_url is not None:
+            runner_kwargs["app_database_url"] = app_database_url
         prediction = runner(
             case.question,
             target_database_url=target_database_url,
@@ -299,6 +309,7 @@ def _run_case(
             config=config,
             wall_clock_seconds=repair_wall_clock_seconds,
             drift_check=drift_check,
+            **runner_kwargs,
         )
     except Exception as exc:
         return _error_result(case, f"{type(exc).__name__}: {_detail(exc)}")

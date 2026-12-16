@@ -4,7 +4,7 @@ _Updated 2026-12-16. Fresh-session handoff: no chat history is needed._
 
 ## 1. Status
 
-**M0, M1 and M2 are committed and green** (latest M2 checkpoint `2c474e2`). **M3 Steps 1–4 are implemented locally and verified (uncommitted); the first live C0 baseline is recorded at 83.3% strict/lenient accuracy with a 100% valid-SQL rate.** M3 Steps 5–7 (unified orchestrator, API/SSE/replay, final integration/docs) are intentionally not started yet. The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
+**M0, M1, M2, M3 and M4 implementation is complete locally (partly uncommitted); M5 Steps 1–5 are delivered locally and verified (uncommitted).** M5 completes the versioned semantic catalogs, glossary-aware C2 prompt context, AST conformance checking/repair and the offline semantic linter. **M6 (Cost & Latency Gate) is the next milestone.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
 
 ### M1 Part A delivered (committed as `3219a83`)
 
@@ -250,3 +250,59 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
 1. **Review and commit checkpoint for M3 Steps 1–7:** inspect all files listed above; rerun the checks above.
 2. **M4 (next milestone):** schema pruning, glossary integration, cost-gate EXPLAIN rules, and UI/presenter grounding.
 3. **Later eval work:** extend `LLMResponse` with token usage (the audit schema already has nullable token columns), add confidence intervals / repeated runs, and measure repair/C3 lift when the unified orchestrator is live. The current C0 number (83.3% strict/lenient, 100% valid SQL) is the baseline to beat.
+
+---
+
+### M5 Metric Glossary and Conformance (Steps 1–5 delivered locally, uncommitted)
+
+- **Semantic Catalog (`semantic/` + typed loader/resolver in `themis_core`):**
+  - Created versioned YAML catalogs under `semantic/`:
+    - `semantic/glossary.yaml` — **7 certified metrics** (`revenue`, `net_revenue`, `active_customers`, `aov`, `refund_rate`, `delivered_orders`, `active_subscriptions`), **6 dimensions** (`channel`, `country`, `category`, `month`, `plan`, `department`) and global time/fiscal-year rules. Metric fields use the implemented schema: `description`, `grain`, `expression`, `requires` (`tables`/`joins`), `canonical_filters`, `time_column`, `allowed_dimensions`, `caveats`, `ambiguity` and per-metric examples.
+    - `semantic/tables.yaml` — **10 curated `analytics` views** with `columns`, `join_keys`, `grain`, descriptions, PII columns and default exclusions.
+    - `semantic/examples.yaml` — **10 NL-to-SQL few-shot examples** matched to metrics/entities and strictly disjoint from `eval/cases/`.
+  - `themis_core.semantic.loader` validates all three catalogs with Pydantic models; `themis_core.semantic.resolver` deterministically resolves question terms/aliases to metrics/entities, surfaces ambiguity for conflicting definitions, and returns structured `MetricBindings` (expressions, canonical filters, required joins, default exclusions, allowed dimensions and top-k examples).
+  - Catalog content was aligned to the actual seeded `analytics` columns: `customers.acquisition_channel`, `orders.order_ts_utc`, `subscriptions.started_on`; the dimension name `segment` was replaced by `department` (`categories.department`), and example SQL uses `c.channel` only as a projected alias. `TableView` now carries a required `columns: list[str]` list populated for all 10 views.
+  - Two examples that exactly duplicated eval gold SQL (`ex_products_by_department`, `ex_shipping_cost_by_carrier`) were rewritten to keep all 10 examples while making normalized SQL distinct from `eval/cases/`.
+
+- **Prompt Injection & Post-Generation AST Conformance (`themis_core` / `themis_llm`):**
+  - Added `GlossaryAwareContextBuilder` stage hook (`themis_core.orchestration.stages`) that resolves the question to metric bindings, injects metric definitions, required filters/default exclusions and top-k few-shot examples into pruned DDL when `PipelineConfig.glossary` is enabled. `run_pipeline` now accepts `app_database_url` and automatically selects `GlossaryAwareContextBuilder` for glossary configs and `PrunedContextBuilder` for pruned-only configs when a URL is supplied; without a URL it falls back to full DDL so existing fixtures remain compatible.
+  - Implemented deterministic **AST conformance checking** (`themis_core.semantic.conformance`) using `sqlglot` to verify bound metric rules (canonical/required filters, default exclusions, allowed dimensions and referenced view/column existence against the schema snapshot).
+  - Conformance violations emit a structured `Failure` classified as `FailureClass.POLICY_SCOPE`, giving the M3 bounded repair loop its single corrective attempt. The orchestrator runs guardrail validation and conformance inside the single `VALIDATE` state entered once per generation attempt: a repairable `POLICY_SCOPE` transitions to `GENERATE` for the next attempt, while a passing SQL transitions to `COST_CHECK`. The repair feedback path uses the actual `conformance_failure` (fixing a stale-variable path when conformance failed).
+
+- **CI Semantic Linter (`themis_core.semantic.linter` + CLI):**
+  - Added `core/src/themis_core/semantic/linter.py` with public `lint_semantic(...)` (aliases `lint_catalogs`, `lint_catalog`), `LintReport` (`ok`/`passed`/`is_valid`/`valid`, `errors`, `warnings`), `LintIssue`, `LintSeverity` and `SemanticLintError`. It validates Pydantic schemas, parses all metric expressions, filters, exclusions, joins, dimension references and example SQL with sqlglot's PostgreSQL dialect, checks references against `semantic/tables.yaml` and optionally a `SchemaSnapshot` or `--db-url`, and rejects question or normalized-SQL overlap with `eval/cases/*.yaml`.
+  - CLI: `uv run python -m themis_core.semantic.linter [--semantic-dir DIR] [--glossary FILE] [--tables FILE] [--examples FILE] [--eval-cases-dir DIR] [--db-url DSN] [--check-db]`. `--check-db` reads `TARGET_DATABASE_URL`; exit status is 0 on clean lint and 1 on errors.
+
+- **Tests & `C2` Benchmark Support (`themis_eval`):**
+  - Added unit tests `core/tests/test_semantic_linter.py` (including stale-column, unknown-view, parse-error and benchmark-overlap failure cases) alongside loader/resolver/conformance unit tests (**56 semantic unit tests passing**).
+  - Added `tests/integration/test_semantic_conformance_c2.py`: verify linting against the real seeded `analytics` snapshot and via `--db-url`, and exercise a glossary/C2 glossary-binding violation caught and repaired via `POLICY_SCOPE` on attempt 2 using fake LLM responses. Both tests are marked `integration`.
+  - Added non-Docker unit test `test_c2_conformance_violation_repairs_with_single_validate_per_attempt` in `core/tests/test_orchestrator.py`: it injects a C2 (`glossary=True, repair=True`) metric-binding context, catches a conformance violation on attempt 1, repairs on attempt 2, and asserts one `VALIDATE` transition per attempt with no duplicate `validate -> validate` transition.
+  - Added `C2_CONFIG` (pruned schema + glossary enabled, single shot) to `themis_core.config`; `themis_eval` CLI accepts `--config c0|c1|c2`, and baseline/report config labels distinguish C0/C1/C2. `eval/src/themis_eval/baseline.py` passes `app_database_url` through to the pipeline for pruned/glossary configs.
+
+- **Decisions:**
+  - Semantic catalog uses the actual seeded schema names rather than introducing adapter aliases; the linter checks both `tables.yaml` and optional live schema snapshots so drift fails CI.
+  - Examples are benchmark-disjoint by question and normalized SQL; duplicate normalized SQL is treated as leakage/overlap.
+  - Glossary conformance repairs are `POLICY_SCOPE` (one corrective attempt), preserving M3 repair-budget semantics; C2 itself remains single-shot unless `repair=True` is configured.
+  - `test_orchestrator_audit.py` now carries the module-level `integration` marker so `pytest -m "not integration"` is a clean no-Docker gate.
+
+- **Checks that passed locally (M5 Steps 1–5):**
+  - `uv run python -m themis_core.semantic.linter` — **passed: 3 catalogs, 10 examples, 12 eval cases checked**.
+  - `uv run ruff format --check .` — **136 files already formatted**.
+  - `uv run ruff check .` — **All checks passed**.
+  - `uv run mypy` — **no issues in 123 source files**.
+  - `uv run pytest core/tests/test_orchestrator.py -v` — **16 passed** (includes C2 conformance repair with one `VALIDATE` per attempt).
+  - `uv run pytest -m "not integration" -q` — **646 passed, 49 deselected** (includes 56 semantic unit tests).
+  - `uv run pytest seed/tests/test_generator.py -q` — **5 passed**.
+  - `uv run pytest core/tests/test_semantic_loader.py core/tests/test_semantic_resolver.py core/tests/test_semantic_conformance.py core/tests/test_semantic_linter.py -q` — **56 passed**.
+  - Integration suite: **49 tests collected/deselected**. The latest local environment could not start Docker (`/var/run/docker.sock` unavailable); a Docker-host run reported **48/49 passed** with the C2 repair test failing on `InvalidTransitionError: invalid transition: validate -> validate`. That duplicate `VALIDATE` transition is now fixed and covered by the new non-Docker orchestrator unit test; rerun `uv run pytest -m integration -q` on a Docker host to confirm 49/49.
+  - `uv.lock` unchanged; no third-party dependency was added for M5.
+
+## 5. Next steps
+
+1. **Review and commit checkpoint for M5 Steps 1–5:** inspect all files listed above; rerun the non-integration checks and run `uv run pytest -m integration -q` on a host with Docker. Confirm `docs/PROGRESS.md`, `README.md`, `core/README.md`, `eval/README.md` and `semantic/README.md`.
+2. **M6 — Cost & Latency Gate (next milestone):**
+   - Add a deterministic cost inspector for PostgreSQL `EXPLAIN (FORMAT JSON, ...)` plans: parse plan JSON, extract estimated cost/rows, node types, sequential scans, joins/fan-out indicators and latency-budget inputs.
+   - Implement plan rules with explicit amber/red thresholds and a `cost_gate` stage hook replacing the current pass-through in the orchestrator; classify over-budget plans with a structured failure (`REJECTED_COST` / repair path as specified by the plan) and keep the gate disabled by default for C0/C1/C2.
+   - Add a calibration script/artifact using the seeded `analytics` queries (gold + eval cases) to tune thresholds; document the calibration recipe and version the rule parameters.
+   - Add unit tests for plan parsing/rule boundaries plus integration tests against the real seeded DB; add `C3`/cost-gate config only when the contract is fixed.
+3. **M7:** Dual-pane UX (answer pane, inspector tabs, chart chooser, grounding check, feedback/flagging, history) and presenter grounding on glossary bindings/cost metadata.

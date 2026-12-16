@@ -25,6 +25,23 @@ compare result sets and write Markdown + JSONL reports.
   `is_test = false` even though those questions do not request a test-account
   exclusion.
 
+## M5 semantic conformance support
+
+- `themis-eval baseline --config c0|c1|c2` selects the pipeline preset: C0
+  (`full_ddl`), C1 (`pruned`, no glossary), or C2 (`pruned` + glossary, single
+  shot). C1/C2 require `--app-database-url` or `APP_DATABASE_URL`; the baseline
+  runner forwards `app_database_url` into `run_pipeline` so the pruned/glossary
+  context builder and schema index are actually used. `--repair` remains the
+  optional C0 bounded-repair preset, and `--repair-wall-clock-seconds` controls
+  its cap.
+- The M5 semantic linter checks that no question or normalized example SQL in
+  `semantic/examples.yaml` overlaps `eval/cases/*.yaml`; run
+  `uv run python -m themis_core.semantic.linter` from the repo root before
+  changing examples or benchmark cases.
+- No C1/C2 live baseline report is recorded yet; the current reported numbers
+  remain the C0 baseline above. Use C1/C2 runs for ablations as described in
+  `docs/PROGRESS.md`.
+
 ## Commands
 
 Run from the repository root. The CLI reads `TARGET_DATABASE_URL`; the baseline
@@ -48,7 +65,9 @@ Useful options:
 
 - `validate`: `--max-rows` (default `10000`; truncated gold results are invalid),
   `--target-database-url`, `--write` (omit it for a dry run).
-- `baseline`: `--split dev|test`, `--max-rows` (default `200`), `--cache-dir`
+- `baseline`: `--split dev|test`, `--config c0|c1|c2`, `--app-database-url` (or
+  `APP_DATABASE_URL` for C1/C2), `--repair`,
+  `--repair-wall-clock-seconds`, `--max-rows` (default `200`), `--cache-dir`
   (defaults to `THEMIS_LLM_CACHE_DIR` or `~/.cache/themisql/llm`), `--markdown`
   and `--jsonl`.
 
@@ -75,8 +94,12 @@ reports/          # generated Markdown + JSONL artifacts
 - Predicted and gold SQL are guardrail-validated before the hardened executor
   runs them; gold validation passes its `10_000` row cap into LIMIT rewriting.
   M2 Steps 6–8 (adversarial corpus, property fuzzing and expanded sandbox
-  integration tests) are still pending, so keep local-only usage until that
-  checkpoint is complete.
+  integration tests) are complete. M5 C2 conformance is covered by unit tests
+  and `tests/integration/test_semantic_conformance_c2.py`; that integration run
+  requires a Docker daemon.
+- C1/C2 baselines need `APP_DATABASE_URL` pointing at the app database with the
+  M4 schema index built; without it the pipeline falls back to full DDL for
+  backwards-compatible fixtures and ablation results are not meaningful.
 - The provider accepted JSON-schema `response_format` with `strict: true`
   (`gemini-3.1-flash-lite`, `generativelanguage.googleapis.com`), so no graceful
   schema downgrade is built in. If a provider rejects the schema with HTTP 400,

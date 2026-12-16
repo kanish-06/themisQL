@@ -1,0 +1,299 @@
+version: 1
+global_rules:
+  timezone: America/New_York
+  fiscal_year_start_month: 2
+  phrases:
+    last_month: previous calendar month in company timezone
+    last_quarter: previous fiscal quarter
+    ytd: year to date in company timezone
+    this_year: current fiscal year
+  default_exclusions:
+    - "is_test = false"
+    - "stat_cd IN ('C', 'S')"
+metrics:
+  - id: revenue
+    name: Revenue
+    synonyms: [gross_revenue, total_revenue, sales]
+    status: certified
+    owner: finance
+    description: Total merchandise value before discounts and refunds. Includes all completed/shipped non-test orders.
+    grain: order_item
+    expression: SUM(oi.gross_amount_cents) / 100.0
+    requires:
+      tables: [orders, order_items]
+      joins:
+        - orders.order_id = order_items.order_id
+    canonical_filters:
+      - orders.stat_cd IN ('C', 'S')
+      - orders.is_test = false
+    time_column: orders.order_ts_utc
+    allowed_dimensions: [category, country, channel, month, plan]
+    caveats: Does not subtract discounts or refunds. Use net_revenue for post-discount/post-refund figures.
+    ambiguity: If the user says revenue without a qualifier, assume gross and state the assumption.
+    examples:
+      - question: What was revenue by country last quarter?
+        sql: |
+          SELECT c.country_code,
+                 SUM(oi.gross_amount_cents) / 100.0 AS revenue_dollars
+          FROM analytics.order_items AS oi
+          JOIN analytics.orders AS o ON o.order_id = oi.order_id
+          JOIN analytics.customers AS c ON c.customer_id = o.customer_id
+          WHERE o.stat_cd IN ('C', 'S')
+            AND NOT o.is_test
+            AND o.order_date_local >= DATE '2024-10-01'
+            AND o.order_date_local < DATE '2025-01-01'
+          GROUP BY c.country_code
+          ORDER BY c.country_code;
+
+  - id: net_revenue
+    name: Net Revenue
+    synonyms: [revenue, net_sales, sales]
+    status: certified
+    owner: finance
+    description: Item revenue after discounts and refunds. Excludes tax, shipping, test accounts.
+    grain: order_item
+    expression: SUM(oi.gross_amount_cents - oi.discount_cents - COALESCE(rf.amount_cents, 0)) / 100.0
+    requires:
+      tables: [orders, order_items, refunds, customers]
+      joins:
+        - orders.order_id = order_items.order_id
+        - order_items.order_item_id = refunds.order_item_id (LEFT)
+    canonical_filters:
+      - orders.stat_cd IN ('C', 'S')
+      - orders.is_test = false
+    time_column: orders.order_ts_utc
+    allowed_dimensions: [category, country, channel, month, plan]
+    caveats: Refunds are attributed to the original order date. Uses LEFT JOIN to refunds to avoid fan-out; sums refunds separately in production.
+    ambiguity: If the user says revenue without a qualifier, assume net and state the assumption.
+    examples:
+      - question: What was net revenue by country last quarter?
+        sql: |
+          WITH canonical_orders AS (
+            SELECT order_id
+            FROM analytics.orders
+            WHERE stat_cd IN ('C', 'S') AND NOT is_test
+              AND order_date_local >= DATE '2024-10-01'
+              AND order_date_local < DATE '2025-01-01'
+          ),
+          item_totals AS (
+            SELECT SUM(oi.gross_amount_cents - oi.discount_cents) AS amount_cents
+            FROM analytics.order_items AS oi
+            JOIN canonical_orders AS co ON co.order_id = oi.order_id
+          ),
+          refund_totals AS (
+            SELECT SUM(r.amount_cents) AS amount_cents
+            FROM analytics.refunds AS r
+            JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+            JOIN canonical_orders AS co ON co.order_id = oi.order_id
+          )
+          SELECT (item_totals.amount_cents - refund_totals.amount_cents) / 100.0 AS net_revenue_dollars
+          FROM item_totals CROSS JOIN refund_totals;
+
+  - id: active_customers
+    name: Active Customers
+    synonyms: [active_users, customers]
+    status: certified
+    owner: marketing
+    description: Customers with at least one completed or shipped non-test order in the period.
+    grain: customer
+    expression: COUNT(DISTINCT o.customer_id)
+    requires:
+      tables: [orders, customers]
+      joins:
+        - orders.customer_id = customers.customer_id
+    canonical_filters:
+      - orders.stat_cd IN ('C', 'S')
+      - orders.is_test = false
+      - customers.is_test = false
+    time_column: orders.order_ts_utc
+    allowed_dimensions: [country, channel, department]
+    caveats: A customer is active if they placed any C/S non-test order in the window. Does not require a subscription.
+    ambiguity: If the user says customers without a qualifier, assume active and state the assumption.
+    examples:
+      - question: How many active customers were there last month?
+        sql: |
+          SELECT COUNT(DISTINCT o.customer_id) AS active_customer_count
+          FROM analytics.orders AS o
+          JOIN analytics.customers AS c ON c.customer_id = o.customer_id
+          WHERE o.stat_cd IN ('C', 'S')
+            AND NOT o.is_test
+            AND NOT c.is_test
+            AND o.order_date_local >= DATE '2024-11-01'
+            AND o.order_date_local < DATE '2024-12-01';
+
+  - id: aov
+    name: Average Order Value
+    synonyms: [average_order_value, avg_order_value]
+    status: certified
+    owner: finance
+    description: Net revenue divided by count of distinct revenue-eligible orders.
+    grain: order
+    expression: SUM(oi.gross_amount_cents - oi.discount_cents - COALESCE(rf.amount_cents, 0)) / 100.0 / COUNT(DISTINCT o.order_id)
+    requires:
+      tables: [orders, order_items, refunds]
+      joins:
+        - orders.order_id = order_items.order_id
+        - order_items.order_item_id = refunds.order_item_id (LEFT)
+    canonical_filters:
+      - orders.stat_cd IN ('C', 'S')
+      - orders.is_test = false
+    time_column: orders.order_ts_utc
+    allowed_dimensions: [channel, country, month]
+    caveats: Uses same net revenue numerator as net_revenue metric. Denominator is distinct order count, not item count.
+    ambiguity: None.
+    examples:
+      - question: What was AOV last quarter by channel?
+        sql: |
+          WITH canonical_orders AS (
+            SELECT order_id, customer_id
+            FROM analytics.orders
+            WHERE stat_cd IN ('C', 'S') AND NOT is_test
+              AND order_date_local >= DATE '2024-10-01'
+              AND order_date_local < DATE '2025-01-01'
+          ),
+          item_totals AS (
+            SELECT oi.order_id,
+                   SUM(oi.gross_amount_cents - oi.discount_cents) AS amount_cents
+            FROM analytics.order_items AS oi
+            JOIN canonical_orders AS co ON co.order_id = oi.order_id
+            GROUP BY oi.order_id
+          ),
+          refund_totals AS (
+            SELECT oi.order_id,
+                   SUM(r.amount_cents) AS amount_cents
+            FROM analytics.refunds AS r
+            JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+            JOIN canonical_orders AS co ON co.order_id = oi.order_id
+            GROUP BY oi.order_id
+          )
+          SELECT c.acquisition_channel,
+                 SUM((it.amount_cents - COALESCE(rt.amount_cents, 0))) / 100.0 / COUNT(DISTINCT co.order_id) AS aov_dollars
+          FROM canonical_orders AS co
+          JOIN analytics.customers AS c ON c.customer_id = co.customer_id
+          JOIN item_totals AS it ON it.order_id = co.order_id
+          LEFT JOIN refund_totals AS rt ON rt.order_id = co.order_id
+          GROUP BY c.acquisition_channel
+          ORDER BY c.acquisition_channel;
+
+  - id: refund_rate
+    name: Refund Rate
+    synonyms: [return_rate]
+    status: certified
+    owner: operations
+    description: Total refunded amount divided by net revenue (after discounts, before refunds).
+    grain: order_item
+    expression: SUM(rf.amount_cents) / NULLIF(SUM(oi.gross_amount_cents - oi.discount_cents), 0)
+    requires:
+      tables: [orders, order_items, refunds]
+      joins:
+        - orders.order_id = order_items.order_id
+        - order_items.order_item_id = refunds.order_item_id
+    canonical_filters:
+      - orders.stat_cd IN ('C', 'S')
+      - orders.is_test = false
+    time_column: orders.order_ts_utc
+    allowed_dimensions: [category, country, month]
+    caveats: Refunds are matched to order items; multiple partial refunds per item are summed. Returns ratio as decimal (e.g., 0.05 = 5%).
+    ambiguity: None.
+    examples:
+      - question: What is the refund rate by category this year?
+        sql: |
+          WITH canonical_orders AS (
+            SELECT order_id
+            FROM analytics.orders
+            WHERE stat_cd IN ('C', 'S') AND NOT is_test
+              AND order_date_local >= DATE '2025-02-01'
+          )
+          SELECT cat.category_name,
+                 SUM(r.amount_cents)::numeric / NULLIF(SUM(oi.gross_amount_cents - oi.discount_cents), 0) AS refund_rate
+          FROM analytics.refunds AS r
+          JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+          JOIN canonical_orders AS co ON co.order_id = oi.order_id
+          JOIN analytics.products AS p ON p.product_id = oi.product_id
+          JOIN analytics.categories AS cat ON cat.category_id = p.category_id
+          GROUP BY cat.category_name
+          ORDER BY cat.category_name;
+
+  - id: delivered_orders
+    name: Delivered Orders
+    synonyms: [completed_orders, shipped_orders]
+    status: certified
+    owner: operations
+    description: Orders with stat_cd in ('C', 'S') that are not test accounts.
+    grain: order
+    expression: COUNT(*)
+    requires:
+      tables: [orders]
+      joins: []
+    canonical_filters:
+      - orders.stat_cd IN ('C', 'S')
+      - orders.is_test = false
+    time_column: orders.order_ts_utc
+    allowed_dimensions: [country, channel, month]
+    caveats: Does not require a shipment record; stat_cd C/S is the canonical delivered definition.
+    ambiguity: None.
+    examples:
+      - question: How many delivered orders last month?
+        sql: |
+          SELECT COUNT(*) AS delivered_order_count
+          FROM analytics.orders
+          WHERE stat_cd IN ('C', 'S')
+            AND NOT is_test
+            AND order_date_local >= DATE '2024-11-01'
+            AND order_date_local < DATE '2024-12-01';
+
+  - id: active_subscriptions
+    name: Active Subscriptions
+    synonyms: [subscriptions]
+    status: certified
+    owner: product
+    description: Subscriptions with stat_cd = 'A' that are not test accounts.
+    grain: subscription
+    expression: COUNT(*)
+    requires:
+      tables: [subscriptions, plans]
+      joins:
+        - subscriptions.plan_id = plans.plan_id
+    canonical_filters:
+      - subscriptions.stat_cd = 'A'
+      - subscriptions.is_test = false
+    time_column: subscriptions.started_on
+    allowed_dimensions: [plan, country, channel]
+    caveats: Subscription status uses legacy stat_cd where A means active. Test subscriptions are denormalized with is_test.
+    ambiguity: If the user says subscriptions without a qualifier, assume active and state the assumption.
+    examples:
+      - question: How many active subscriptions by plan?
+        sql: |
+          SELECT p.plan_name,
+                 COUNT(*) AS active_subscriptions
+          FROM analytics.subscriptions AS s
+          JOIN analytics.plans AS p ON p.plan_id = s.plan_id
+          WHERE s.stat_cd = 'A' AND NOT s.is_test
+          GROUP BY p.plan_id, p.plan_name
+          ORDER BY active_subscriptions DESC;
+
+dimensions:
+  - id: channel
+    column: customers.acquisition_channel
+    value_map:
+      E: email
+      S: paid_social
+      G: paid_search
+      O: organic
+      D: direct
+      R: referral
+  - id: country
+    column: customers.country_code
+    value_map: {}
+  - id: category
+    column: categories.category_name
+    value_map: {}
+  - id: month
+    column: orders.order_date_local
+    value_map: {}
+  - id: plan
+    column: plans.plan_name
+    value_map: {}
+  - id: department
+    column: categories.department
+    value_map: {}

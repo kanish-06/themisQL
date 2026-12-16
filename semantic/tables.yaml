@@ -1,0 +1,172 @@
+version: 1
+tables:
+  - name: categories
+    description: Product categories with department hierarchy
+    grain: category
+    columns:
+      - category_id
+      - category_name
+      - department
+    join_keys:
+      - category_id
+    business_description: "Lookup table for product categorization. Each product belongs to exactly one category; categories roll up to departments."
+    pii_columns: []
+    default_exclusions: []
+
+  - name: products
+    description: Product catalog with SKU, name, category, and launch date
+    grain: product
+    columns:
+      - product_id
+      - sku
+      - product_name
+      - category_id
+      - list_price_cents
+      - unit_cost_cents
+      - launched_on
+    join_keys:
+      - product_id
+      - category_id
+    business_description: "Curated product view excluding soft-deleted dependencies. Contains no PII or test-account flags."
+    pii_columns: []
+    default_exclusions: []
+
+  - name: customers
+    description: Customer profiles with test flag, country, acquisition channel, and created timestamp
+    grain: customer
+    columns:
+      - customer_id
+      - country_code
+      - acquisition_channel
+      - is_test
+      - created_at_utc
+    join_keys:
+      - customer_id
+    business_description: "Curated customer view. Soft-deleted customers (merged_into_id IS NOT NULL) are hidden. Test accounts (is_test=true) remain visible and must be explicitly filtered with customers.is_test = false. Acquisition channel uses legacy codes E/S/G/O/D/R."
+    pii_columns:
+      - email
+      - name
+    default_exclusions:
+      - customers.is_test = false
+
+  - name: orders
+    description: Order header with status code, timestamps (UTC and local), and test flag
+    grain: order
+    columns:
+      - order_id
+      - customer_id
+      - order_ts_utc
+      - order_date_local
+      - stat_cd
+      - is_test
+      - revenue_old_cents
+    join_keys:
+      - order_id
+      - customer_id
+    business_description: "Curated order view. Soft-deleted customer orders are hidden. Test orders (is_test=true) remain visible. Legacy stat_cd: P=pending, S=shipped, C=completed, X=cancelled. Revenue-eligible orders are stat_cd IN ('C', 'S'). Local date (order_date_local) uses America/New_York; UTC timestamp is order_ts_utc. 18,866 curated orders have different UTC vs local dates. revenue_old_cents is deprecated."
+    pii_columns: []
+    default_exclusions:
+      - orders.is_test = false
+      - orders.stat_cd IN ('C', 'S')
+
+  - name: order_items
+    description: Order line items with amounts in integer cents, quantities, and product reference
+    grain: order_item
+    columns:
+      - order_item_id
+      - order_id
+      - product_id
+      - quantity
+      - unit_price_cents
+      - gross_amount_cents
+      - discount_cents
+    join_keys:
+      - order_item_id
+      - order_id
+      - product_id
+    business_description: "Line-level detail for orders. Money stored as integer cents (gross_amount_cents, discount_cents). Refunds join via order_item_id."
+    pii_columns: []
+    default_exclusions: []
+
+  - name: refunds
+    description: Refund transactions linked to order items, amounts in integer cents
+    grain: refund
+    columns:
+      - refund_id
+      - order_item_id
+      - refunded_at_utc
+      - amount_cents
+      - reason_code
+    join_keys:
+      - refund_id
+      - order_item_id
+    business_description: "Each refund row is one refund event. 571 curated items have multiple partial refunds; summing refunds directly joined to order_items would fan out line amounts. Use CTE pattern: aggregate refunds per order_item_id separately."
+    pii_columns: []
+    default_exclusions: []
+
+  - name: plans
+    description: Subscription plan definitions with name and billing interval
+    grain: plan
+    columns:
+      - plan_id
+      - plan_name
+      - monthly_price_cents
+      - is_active
+    join_keys:
+      - plan_id
+    business_description: "Lookup table for subscription plans."
+    pii_columns: []
+    default_exclusions: []
+
+  - name: subscriptions
+    description: Customer subscriptions with status, test flag, and plan reference
+    grain: subscription
+    columns:
+      - subscription_id
+      - customer_id
+      - plan_id
+      - started_on
+      - ended_on
+      - stat_cd
+      - monthly_price_cents
+      - is_test
+    join_keys:
+      - subscription_id
+      - customer_id
+      - plan_id
+    business_description: "Curated subscription view. Test subscriptions (is_test=true) remain visible. Legacy stat_cd: A=active, P=paused, C=cancelled. Active subscriptions are stat_cd = 'A'."
+    pii_columns: []
+    default_exclusions:
+      - subscriptions.is_test = false
+      - subscriptions.stat_cd = 'A'
+
+  - name: subscription_events
+    description: Subscription lifecycle events (start, pause, cancel, reactivate)
+    grain: event
+    columns:
+      - event_id
+      - subscription_id
+      - event_ts_utc
+      - event_type
+    join_keys:
+      - subscription_id
+    business_description: "Audit trail for subscription state changes. Event types: start, pause, cancel, reactivate."
+    pii_columns: []
+    default_exclusions: []
+
+  - name: shipments
+    description: Shipment records with carrier, shipping cost in cents, and order reference
+    grain: shipment
+    columns:
+      - shipment_id
+      - order_id
+      - carrier
+      - shipped_at_utc
+      - delivered_on
+      - shipping_cost_cents
+    join_keys:
+      - shipment_id
+      - order_id
+    business_description: "Exactly one shipment per order (orders.order_id is unique on shipments). Shipping cost stored in integer cents (shipping_cost_cents)."
+    pii_columns: []
+    default_exclusions: []

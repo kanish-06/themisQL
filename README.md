@@ -7,17 +7,20 @@ sandbox and evaluation are deterministic engineering.
 
 This repository has completed **M0 (Foundations)**, **M1 (walking skeleton
 plus eval v0)**, **M2 (Guardrails and Sandbox)**, **M3 (State Machine,
-Bounded Repair Loop, and Audit Store)**, and **M4 (Schema Index and Pruning)**:
-a bootable local stack, a populated and documented target database, a hardened
-read-only role, the unified M3 orchestration pipeline with bounded repair and
-audit persistence, SSE streaming endpoints (`POST /ask/stream`,
-`GET /ask/{id}/events`), audit inspection (`GET /audit/{id}`,
-`POST /audit/{id}/replay`), schema index with hybrid BM25+vector retrieval and
-FK-graph pruning, schema drift detection, C1 eval with `recall@k`, and a
-recorded C1 baseline. The pure AST guardrail engine, AST-serialized LIMIT
-rewriting, `ValidatedSQL`-only executor, a **216-case** labeled benign/adversarial
-corpus, Hypothesis property fuzzing, and end-to-end PostgreSQL 16 sandbox tests
-are all wired. The glossary, cost gate and frontend remain later milestones (M5–M7).
+Bounded Repair Loop, and Audit Store)**, **M4 (Schema Index and Pruning)**, and
+**M5 (Metric Glossary and Conformance)**: a bootable local stack, a populated
+and documented target database, a hardened read-only role, the unified M3
+orchestration pipeline with bounded repair and audit persistence, SSE streaming
+endpoints (`POST /ask/stream`, `GET /ask/{id}/events`), audit inspection
+(`GET /audit/{id}`, `POST /audit/{id}/replay`), schema index with hybrid
+BM25+vector retrieval and FK-graph pruning, schema drift detection, C1 eval with
+`recall@k`, a recorded C1 baseline, versioned semantic catalogs (7 metrics, 6
+dimensions, 10 tables, 10 examples), C2 glossary-aware context + AST
+conformance/repair, and an offline CI semantic linter. The pure AST guardrail
+engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor, a
+**216-case** labeled benign/adversarial corpus, Hypothesis property fuzzing, and
+end-to-end PostgreSQL 16 sandbox tests are all wired. The cost gate (M6) and
+frontend (M7) remain later milestones.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -85,9 +88,9 @@ uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
 apps/api/   FastAPI app (/healthz, /readyz, C0 /ask) and themis-ask CLI
 apps/web/   reserved for the Next.js frontend (M7)
 core/       AST guardrails, hardened executor, schema introspection, C0 pipeline,
-            M3 orchestration/repair/audit primitives
+            M3 orchestration/repair/audit primitives, M4 index/pruning, M5 semantic layer
 llm/        OpenAI-compatible LLMClient, prompts, response cache
-semantic/   glossary.yaml, tables.yaml, examples.yaml (M5)
+semantic/   versioned glossary.yaml, tables.yaml, examples.yaml (M5)
 seed/       deterministic generator, loader, schema/views, data card, golden aggregates
 eval/       cases, comparator, gold validation, C0 baseline, reports
 infra/      target/app database init SQL and bootstrap scripts
@@ -102,6 +105,7 @@ uv sync --all-packages
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy
+uv run python -m themis_core.semantic.linter     # offline catalog/lint check
 uv run pytest -m "not integration"
 uv run pytest -m integration      # requires a running Docker daemon
 uv run pre-commit install         # optional local hooks: hygiene, ruff, mypy
@@ -115,12 +119,18 @@ as Compose, and verify role privileges, timeout behavior, the golden aggregates
 and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
 unit tests and the integration job separately.
 
-Current local verification after M4 Steps 1–7: **603 non-integration tests
-passed** (35 integration tests deselected) and **35 PostgreSQL 16/audit
-integration tests passed** (603 deselected), with ruff format/check, mypy and
-`docker compose config --quiet` clean. The committed guardrail corpus still has
-**216 labeled cases** (107 allow / 109 reject). `uv.lock` is unchanged by M4;
-no third-party dependency was added beyond `pgvector`, `rank-bm25`, and `tiktoken`.
+Current local verification after M5 Steps 1–5: **646 non-integration tests
+passed** (49 integration tests deselected), `uv run python -m
+themis_core.semantic.linter` passes (3 catalogs, 10 examples, 12 eval cases),
+and ruff format/check and mypy (123 source files) are clean. The integration
+suite could not be executed in the latest environment because the Docker socket
+was unavailable; a Docker-host run previously passed 48/49, exposing a duplicate
+`validate -> validate` transition in the C2 conformance-repair path that is now
+fixed and covered by a non-Docker orchestrator unit test. Run
+`uv run pytest -m integration -q` on a Docker host to confirm 49/49 before
+merging. The committed guardrail corpus still has **216 labeled cases** (107
+allow / 109 reject). `uv.lock` is unchanged by M5; no third-party dependency was
+added.
 
 ### Seed determinism
 
@@ -175,6 +185,8 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
   LIMIT. The unified orchestrator, bounded repair loop, SSE streaming
   (`POST /ask/stream`, `GET /ask/{id}/events`), audit inspection
   (`GET /audit/{id}`, `POST /audit/{id}/replay`), and startup migrations are
-  complete. The cost gate, glossary and frontend (M4–M7) do not exist yet; do
-  not expose `/ask` beyond localhost.
+  complete. M4 schema retrieval/pruning and drift checks are complete; M5
+  glossary catalogs, C2 glossary-aware context, AST conformance/repair and the
+  offline semantic linter are complete. The cost gate (M6) and frontend (M7)
+  do not exist yet; do not expose `/ask` beyond localhost.
 - `.env.example` values and the Compose defaults are for local development only.

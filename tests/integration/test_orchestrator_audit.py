@@ -22,6 +22,8 @@ from themis_core.role_settings import StatementTimeout
 from themis_core.schema import SchemaSnapshot, introspect_analytics
 from themis_llm import LLMRequest, LLMResponse
 
+pytestmark = pytest.mark.integration
+
 HAPPY_SQL = "SELECT count(*) FROM analytics.products"
 REPAIRED_SQL = "SELECT sum(product_id) FROM analytics.products"
 TIMEOUT = StatementTimeout(raw="3s", seconds=3.0)

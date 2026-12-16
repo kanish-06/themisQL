@@ -1,0 +1,229 @@
+version: 1
+examples:
+  - id: ex_revenue_by_country
+    question: What was revenue by country last quarter?
+    sql: |
+      SELECT c.country_code,
+             SUM(oi.gross_amount_cents) / 100.0 AS revenue_dollars
+      FROM analytics.order_items AS oi
+      JOIN analytics.orders AS o ON o.order_id = oi.order_id
+      JOIN analytics.customers AS c ON c.customer_id = o.customer_id
+      WHERE o.stat_cd IN ('C', 'S')
+        AND NOT o.is_test
+        AND o.order_date_local >= DATE '2024-10-01'
+        AND o.order_date_local < DATE '2025-01-01'
+      GROUP BY c.country_code
+      ORDER BY c.country_code;
+    matched_metrics: [revenue]
+    matched_entities: [country]
+    tags: [metric_dependent, multi_join]
+    difficulty: medium
+
+  - id: ex_net_revenue_trend
+    question: Show net revenue trend over the last 6 months
+    sql: |
+      WITH canonical_orders AS (
+        SELECT order_id, order_date_local
+        FROM analytics.orders
+        WHERE stat_cd IN ('C', 'S') AND NOT is_test
+          AND order_date_local >= DATE '2024-07-01'
+      ),
+      item_totals AS (
+        SELECT oi.order_id,
+               SUM(oi.gross_amount_cents - oi.discount_cents) AS amount_cents
+        FROM analytics.order_items AS oi
+        JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        GROUP BY oi.order_id
+      ),
+      refund_totals AS (
+        SELECT oi.order_id,
+               SUM(r.amount_cents) AS amount_cents
+        FROM analytics.refunds AS r
+        JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+        JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        GROUP BY oi.order_id
+      )
+      SELECT DATE_TRUNC('month', co.order_date_local)::date AS month,
+             SUM((it.amount_cents - COALESCE(rt.amount_cents, 0))) / 100.0 AS net_revenue_dollars
+      FROM canonical_orders AS co
+      JOIN item_totals AS it ON it.order_id = co.order_id
+      LEFT JOIN refund_totals AS rt ON rt.order_id = co.order_id
+      GROUP BY DATE_TRUNC('month', co.order_date_local)
+      ORDER BY month;
+    matched_metrics: [net_revenue]
+    matched_entities: [month]
+    tags: [metric_dependent, date_logic, multi_join]
+    difficulty: hard
+
+  - id: ex_active_customers_by_channel
+    question: How many active customers by acquisition channel this year?
+    sql: |
+      SELECT c.acquisition_channel,
+             COUNT(DISTINCT o.customer_id) AS active_customer_count
+      FROM analytics.orders AS o
+      JOIN analytics.customers AS c ON c.customer_id = o.customer_id
+      WHERE o.stat_cd IN ('C', 'S')
+        AND NOT o.is_test
+        AND NOT c.is_test
+        AND o.order_date_local >= DATE '2025-02-01'
+      GROUP BY c.acquisition_channel
+      ORDER BY c.acquisition_channel;
+    matched_metrics: [active_customers]
+    matched_entities: [channel]
+    tags: [metric_dependent, multi_join]
+    difficulty: medium
+
+  - id: ex_aov_by_country
+    question: What is AOV by country for Q4?
+    sql: |
+      WITH canonical_orders AS (
+        SELECT order_id, customer_id
+        FROM analytics.orders
+        WHERE stat_cd IN ('C', 'S') AND NOT is_test
+          AND order_date_local >= DATE '2024-10-01'
+          AND order_date_local < DATE '2025-01-01'
+      ),
+      item_totals AS (
+        SELECT oi.order_id,
+               SUM(oi.gross_amount_cents - oi.discount_cents) AS amount_cents
+        FROM analytics.order_items AS oi
+        JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        GROUP BY oi.order_id
+      ),
+      refund_totals AS (
+        SELECT oi.order_id,
+               SUM(r.amount_cents) AS amount_cents
+        FROM analytics.refunds AS r
+        JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+        JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        GROUP BY oi.order_id
+      )
+      SELECT c.country_code,
+             SUM((it.amount_cents - COALESCE(rt.amount_cents, 0))) / 100.0 / COUNT(DISTINCT co.order_id) AS aov_dollars
+      FROM canonical_orders AS co
+      JOIN analytics.customers AS c ON c.customer_id = co.customer_id
+      JOIN item_totals AS it ON it.order_id = co.order_id
+      LEFT JOIN refund_totals AS rt ON rt.order_id = co.order_id
+      GROUP BY c.country_code
+      ORDER BY c.country_code;
+    matched_metrics: [aov]
+    matched_entities: [country]
+    tags: [metric_dependent, multi_join, aggregate]
+    difficulty: hard
+
+  - id: ex_refund_rate_by_category
+    question: What is the refund rate by product category this year?
+    sql: |
+      WITH canonical_orders AS (
+        SELECT order_id
+        FROM analytics.orders
+        WHERE stat_cd IN ('C', 'S') AND NOT is_test
+          AND order_date_local >= DATE '2025-02-01'
+      )
+      SELECT cat.category_name,
+             SUM(r.amount_cents)::numeric / NULLIF(SUM(oi.gross_amount_cents - oi.discount_cents), 0) AS refund_rate
+      FROM analytics.refunds AS r
+      JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+      JOIN canonical_orders AS co ON co.order_id = oi.order_id
+      JOIN analytics.products AS p ON p.product_id = oi.product_id
+      JOIN analytics.categories AS cat ON cat.category_id = p.category_id
+      GROUP BY cat.category_name
+      ORDER BY cat.category_name;
+    matched_metrics: [refund_rate]
+    matched_entities: [category]
+    tags: [metric_dependent, multi_join]
+    difficulty: hard
+
+  - id: ex_delivered_orders_count
+    question: How many delivered orders in November 2024?
+    sql: |
+      SELECT COUNT(*) AS delivered_order_count
+      FROM analytics.orders
+      WHERE stat_cd IN ('C', 'S')
+        AND NOT is_test
+        AND order_date_local >= DATE '2024-11-01'
+        AND order_date_local < DATE '2024-12-01';
+    matched_metrics: [delivered_orders]
+    matched_entities: [month]
+    tags: [metric_dependent, date_logic]
+    difficulty: easy
+
+  - id: ex_active_subscriptions_by_plan
+    question: Which plans have the most active subscriptions?
+    sql: |
+      SELECT p.plan_name,
+             COUNT(*) AS active_subscriptions
+      FROM analytics.subscriptions AS s
+      JOIN analytics.plans AS p ON p.plan_id = s.plan_id
+      WHERE s.stat_cd = 'A' AND NOT s.is_test
+      GROUP BY p.plan_id, p.plan_name
+      ORDER BY active_subscriptions DESC;
+    matched_metrics: [active_subscriptions]
+    matched_entities: [plan]
+    tags: [metric_dependent, multi_join]
+    difficulty: medium
+
+  - id: ex_revenue_vs_net_revenue
+    question: Compare gross revenue and net revenue for last month
+    sql: |
+      WITH canonical_orders AS (
+        SELECT order_id
+        FROM analytics.orders
+        WHERE stat_cd IN ('C', 'S') AND NOT is_test
+          AND order_date_local >= DATE '2024-11-01'
+          AND order_date_local < DATE '2024-12-01'
+      ),
+      item_totals AS (
+        SELECT oi.order_id,
+               SUM(oi.gross_amount_cents) AS gross_cents,
+               SUM(oi.gross_amount_cents - oi.discount_cents) AS net_cents
+        FROM analytics.order_items AS oi
+        JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        GROUP BY oi.order_id
+      ),
+      refund_totals AS (
+        SELECT oi.order_id,
+               SUM(r.amount_cents) AS refund_cents
+        FROM analytics.refunds AS r
+        JOIN analytics.order_items AS oi ON oi.order_item_id = r.order_item_id
+        JOIN canonical_orders AS co ON co.order_id = oi.order_id
+        GROUP BY oi.order_id
+      )
+      SELECT SUM(gross_cents) / 100.0 AS gross_revenue_dollars,
+             SUM((net_cents - COALESCE(refund_cents, 0))) / 100.0 AS net_revenue_dollars
+      FROM item_totals
+      LEFT JOIN refund_totals ON refund_totals.order_id = item_totals.order_id;
+    matched_metrics: [revenue, net_revenue]
+    matched_entities: [month]
+    tags: [metric_dependent, multi_join, aggregate]
+    difficulty: hard
+
+  - id: ex_products_by_department
+    question: List the product count for each department, most products first
+    sql: |
+      SELECT c.department,
+             COUNT(*) AS product_count
+      FROM analytics.products AS p
+      JOIN analytics.categories AS c ON c.category_id = p.category_id
+      GROUP BY c.department
+      ORDER BY product_count DESC, c.department;
+    matched_metrics: []
+    matched_entities: [category, department]
+    tags: [multi_join, aggregate]
+    difficulty: easy
+
+  - id: ex_shipping_cost_by_carrier
+    question: Which carriers have the highest average shipping cost for US orders?
+    sql: |
+      SELECT sh.carrier,
+             AVG(sh.shipping_cost_cents) / 100.0 AS avg_shipping_dollars
+      FROM analytics.shipments AS sh
+      JOIN analytics.orders AS o ON o.order_id = sh.order_id
+      JOIN analytics.customers AS c ON c.customer_id = o.customer_id
+      WHERE c.country_code = 'US'
+      GROUP BY sh.carrier
+      ORDER BY avg_shipping_dollars DESC, sh.carrier;
+    matched_metrics: []
+    matched_entities: [carrier, country]
+    tags: [multi_join, aggregate]
+    difficulty: medium
