@@ -6,11 +6,9 @@ only the AST-serialized, LIMIT-rewritten SQL reaches the read-only executor.
 
 from __future__ import annotations
 
-import datetime as dt
 from collections.abc import Callable
-from decimal import Decimal
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -39,6 +37,10 @@ class AskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(min_length=1, max_length=4000)
+    config: Literal["c0", "c1", "c2", "c3"] | None = Field(
+        default=None,
+        description="Optional pipeline preset; omit for legacy repair-capable C0 default.",
+    )
 
     @field_validator("question")
     @classmethod
@@ -47,6 +49,13 @@ class AskRequest(BaseModel):
         if not stripped:
             raise ValueError("question must not be blank")
         return stripped
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _normalize_config(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
 
 class AttemptResponse(BaseModel):
@@ -85,6 +94,98 @@ class EventResponse(BaseModel):
     occurred_at: str
 
 
+class GroundingIssueResponse(BaseModel):
+    """One ungrounded numeric or entity claim from the presenter check."""
+
+    kind: str
+    claim: str
+    message: str
+
+
+class GroundingResponse(BaseModel):
+    """Structured result of programmatic summary grounding verification."""
+
+    checked: bool = True
+    passed: bool = True
+    summary_retained: bool = True
+    numbers_checked: int = 0
+    entities_checked: int = 0
+    issues: list[GroundingIssueResponse] = Field(default_factory=list)
+    reason: str = ""
+
+
+class MetricResponse(BaseModel):
+    """Matched glossary metric shown in the provenance drawer."""
+
+    id: str
+    name: str
+    match_type: str
+    matched_term: str
+    status: str
+    description: str
+    grain: str
+    expression: str
+    canonical_filters: list[str] = Field(default_factory=list)
+    allowed_dimensions: list[str] = Field(default_factory=list)
+    caveats: str | None = None
+
+
+class EntityBindingResponse(BaseModel):
+    """Matched semantic entity binding."""
+
+    entity_type: str
+    name: str
+    canonical_name: str
+    match_type: str
+    matched_term: str
+
+
+class AmbiguityResponse(BaseModel):
+    """Ambiguity resolved or surfaced from the glossary."""
+
+    term: str
+    candidates: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
+class FewShotExampleResponse(BaseModel):
+    """Retrieved glossary example shown as retrieval provenance."""
+
+    id: str
+    question: str
+    sql: str
+    matched_metrics: list[str] = Field(default_factory=list)
+    matched_entities: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    difficulty: str
+
+
+class MetricBindingsResponse(BaseModel):
+    """Full typed glossary bindings summary."""
+
+    metrics: list[MetricResponse] = Field(default_factory=list)
+    entities: list[EntityBindingResponse] = Field(default_factory=list)
+    ambiguities: list[AmbiguityResponse] = Field(default_factory=list)
+    required_filters: list[str] = Field(default_factory=list)
+    default_exclusions: list[str] = Field(default_factory=list)
+    join_grain: str | None = None
+    top_k_examples: list[FewShotExampleResponse] = Field(default_factory=list)
+
+
+class ClarificationOptionResponse(BaseModel):
+    """One clickable clarification option for the frontend."""
+
+    label: str
+    value: str
+
+
+class ClarificationResponse(BaseModel):
+    """Clarification message and ambiguity chips for NEEDS_CLARIFICATION."""
+
+    message: str
+    options: list[ClarificationOptionResponse] = Field(default_factory=list)
+
+
 class Provenance(BaseModel):
     """Deterministic metadata shown with every answer."""
 
@@ -96,6 +197,15 @@ class Provenance(BaseModel):
     base_url_host: str
     statement_timeout: str
     max_rows: int
+    validated_sql: str | None = None
+    tables_used: list[str] = Field(default_factory=list)
+    metric_bindings: MetricBindingsResponse | None = None
+    assumptions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    explain_summary: dict[str, Any] | None = None
+    attempts_used: int = 0
+    audit_id: str | None = None
+    replay_endpoint: str | None = None
     guardrail_report: dict[str, Any] | None = None
     row_encoding: str = ROW_ENCODING
     executor_safety: str = EXECUTOR_SAFETY
@@ -118,6 +228,9 @@ class AskResponse(BaseModel):
     execution_latency_ms: float | None = None
     error: str | None = None
     error_code: str | None = None
+    summary: str | None = None
+    grounding: GroundingResponse | None = None
+    clarification: ClarificationResponse | None = None
     provenance: Provenance | None = None
     request_id: str | None = None
     terminal_state: str | None = None
@@ -163,6 +276,7 @@ def run_ask(
     llm_client: LLMClient,
     runner: C0Runner | None = None,
     config: Any = None,
+    config_name: str | None = None,
     request_id: str | None = None,
     audit_store: AuditStore | None = None,
     event_sink: EventSink | None = None,
@@ -176,9 +290,31 @@ def run_ask(
 
     try:
         if config is None:
-            from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG
+            from themis_core.config import (
+                C0_CONFIG,
+                C0_REPAIR_CONFIG,
+                C1_CONFIG,
+                C2_CONFIG,
+                C3_CONFIG,
+            )
 
-            config = C0_REPAIR_CONFIG if repair else C0_CONFIG
+            presets = {
+                "c0": C0_CONFIG,
+                "c1": C1_CONFIG,
+                "c2": C2_CONFIG,
+                "c3": C3_CONFIG,
+            }
+            if config_name is not None:
+                normalized = config_name.strip().lower()
+                if normalized not in presets:
+                    raise AskError(
+                        "Unknown pipeline config mode.",
+                        http_status=422,
+                        code="invalid_config",
+                    )
+                config = presets[normalized]
+            else:
+                config = C0_REPAIR_CONFIG if repair else C0_CONFIG
 
         c0 = runner if runner is not None else run_pipeline
 
@@ -249,106 +385,6 @@ def run_ask(
             code="execution_error",
         ) from exc
 
-    return _to_response(result)
+    from .serialization import serialize_pipeline_result
 
-
-def _to_response(result: PipelineResult) -> AskResponse:
-    rows = [[_jsonable_cell(value) for value in row] for row in result.rows]
-
-    # Determine config string for provenance
-    is_c0 = (
-        result.config.schema_mode.value == "full_ddl"
-        and not result.config.glossary
-        and not result.config.cost_gate
-    )
-    if result.config.repair:
-        config_str = "c0_repair"
-    elif is_c0:
-        config_str = "c0"
-    else:
-        config_str = f"{result.config.schema_mode.value}"
-
-    provenance = Provenance(
-        config=config_str,
-        schema_mode=result.config.schema_mode.value,
-        schema_fingerprint=result.schema_fingerprint,
-        prompt_hash=result.prompt_hash,
-        model=result.model,
-        base_url_host=result.base_url_host,
-        statement_timeout=result.statement_timeout,
-        max_rows=result.max_rows,
-        guardrail_report=(
-            result.guardrail_report.to_dict() if result.guardrail_report is not None else None
-        ),
-    )
-
-    attempts_resp = []
-    for attempt in result.attempts:
-        attempts_resp.append(
-            AttemptResponse(
-                attempt_number=attempt.attempt_number,
-                prompt_hash=attempt.prompt_hash,
-                raw_sql=attempt.raw_sql,
-                validated_sql=attempt.validated_sql,
-                failure_class=attempt.failure_class.value if attempt.failure_class else None,
-                sanitized_error=attempt.sanitized_error,
-                guardrail_report=attempt.guardrail_report,
-                latency_ms=attempt.latency_ms,
-                prompt_tokens=attempt.prompt_tokens,
-                completion_tokens=attempt.completion_tokens,
-                sql_fingerprint=attempt.sql_fingerprint,
-                security_event=attempt.security_event,
-                llm_latency_ms=attempt.llm_latency_ms,
-                execution_latency_ms=attempt.execution_latency_ms,
-            )
-        )
-
-    events_resp = []
-    for event in result.events:
-        events_resp.append(
-            EventResponse(
-                seq=event.seq,
-                from_state=event.from_state.value if event.from_state else None,
-                to_state=event.to_state.value,
-                attempt_number=event.attempt_number,
-                detail=event.detail,
-                security_event=event.security_event,
-                payload=event.payload,
-                occurred_at=event.occurred_at.isoformat(),
-            )
-        )
-
-    return AskResponse(
-        status=result.status,
-        question=result.question,
-        sql=result.sql,
-        tables_used=list(result.tables_used),
-        assumptions=list(result.assumptions),
-        columns=list(result.columns),
-        rows=rows,
-        row_count=result.row_count,
-        truncated=result.truncated,
-        latency_ms=result.total_latency_ms,
-        llm_latency_ms=result.llm_latency_ms,
-        execution_latency_ms=result.execution_latency_ms,
-        error=result.error,
-        error_code=result.error_code,
-        provenance=provenance,
-        request_id=result.request_id,
-        terminal_state=result.terminal_state.value if result.terminal_state else None,
-        attempts=attempts_resp,
-        events=events_resp,
-        warnings=list(result.warnings),
-    )
-
-
-def _jsonable_cell(value: Any) -> Any:
-    """Preserve exact numerics and stable timestamp/date encodings in JSON."""
-
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, (dt.datetime, dt.date, dt.time)):
-        return value.isoformat()
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value).hex()
-    return value
+    return serialize_pipeline_result(result)

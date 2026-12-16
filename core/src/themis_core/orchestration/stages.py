@@ -291,17 +291,19 @@ class PresentationInput:
     columns: tuple[str, ...]
     rows: tuple[tuple[Any, ...], ...]
     truncated: bool
+    row_count: int | None = None
     warnings: tuple[str, ...] = ()
     guardrail_report: GuardrailReport | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Presentation:
-    """Presenter output; later milestones can add summaries and chart specs."""
+    """Presenter output including the grounded summary and safe fallback metadata."""
 
     summary: str | None = None
     chart: dict[str, Any] | None = None
     warnings: tuple[str, ...] = ()
+    grounding: dict[str, Any] | None = None
     payload: dict[str, Any] = field(default_factory=dict)
 
 
@@ -332,6 +334,7 @@ def execution_presentation_input(
         columns=execution.columns,
         rows=execution.rows,
         truncated=execution.truncated,
+        row_count=execution.row_count,
         warnings=warnings,
         guardrail_report=guardrail_report,
     )

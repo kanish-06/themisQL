@@ -18,13 +18,15 @@ from themis_core.orchestration.audit import (
 )
 from themis_core.orchestration.events import TransitionEvent
 from themis_core.orchestration.replay import replay_record
+from themis_core.orchestration.stages import PresentationInput
 from themis_core.orchestration.state_machine import RunState
 from themis_core.pipeline import C0Runner
-from themis_core.role_settings import StatementTimeout, load_statement_timeout
+from themis_core.presenter import GroundedPresenter, jsonable_rows
+from themis_core.role_settings import load_statement_timeout
 from themis_core.schema import introspect_analytics
 from themis_llm import LLMClient
 
-from .ask import AskRequest
+from .ask import AskRequest, GroundingResponse
 from .config import Settings, get_settings
 from .events import EventBroker, stream_persisted_events
 
@@ -107,6 +109,7 @@ class AuditOutcomeResponse(BaseModel):
     row_count: int | None
     truncated: bool
     columns: list[str]
+    explain_summary: dict[str, Any] | None = None
     completed_at: str
 
 
@@ -138,6 +141,8 @@ class ReplayResponse(BaseModel):
 
     replayed: bool
     reason: str
+    request_id: str | None = None
+    audit_id: str | None = None
     columns: list[str] = Field(default_factory=list)
     rows: list[list[Any]] = Field(default_factory=list)
     truncated: bool = False
@@ -146,6 +151,9 @@ class ReplayResponse(BaseModel):
     schema_fingerprint_matches: bool | None = None
     validated_sql: str | None = None
     error: str | None = None
+    summary: str | None = None
+    grounding: GroundingResponse | None = None
+    warnings: list[str] = Field(default_factory=list)
 
 
 # ---------- Dependency ----------
@@ -221,6 +229,7 @@ def _to_outcome_response(outcome: AuditOutcomeRecord) -> AuditOutcomeResponse:
         row_count=outcome.row_count,
         truncated=outcome.truncated,
         columns=list(outcome.columns),
+        explain_summary=outcome.explain_summary,
         completed_at=outcome.completed_at.isoformat() if outcome.completed_at else "",
     )
 
@@ -247,18 +256,14 @@ async def get_audit_record(
     )
 
 
-@router.post("/{request_id}/replay", response_model=ReplayResponse)
-async def replay_audit_record(
+def replay_audit_request(
     request_id: str,
-    payload: ReplayRequest,
-    settings: Annotated[Settings, Depends(get_settings)],
-    audit_store: Annotated[AuditStore, Depends(get_audit_store)],
+    payload: ReplayRequest | None,
+    settings: Settings,
+    audit_store: AuditStore,
 ) -> ReplayResponse:
-    """Revalidate and re-execute the last recorded validated SQL without calling the LLM.
+    """Shared replay implementation for ``/audit`` and ``/ask`` replay routes."""
 
-    This re-runs the guardrail validation and executor against the current target
-    schema, reporting any schema-fingerprint drift.
-    """
     record = audit_store.get(request_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Audit record not found")
@@ -269,13 +274,10 @@ async def replay_audit_record(
             detail="Request has no terminal outcome; cannot replay",
         )
 
+    resolved_payload = payload or ReplayRequest()
     target_database_url = settings.target_database_url.get_secret_value()
-    max_rows = payload.max_rows or settings.ask_max_rows
-    statement_timeout = (
-        StatementTimeout(raw=payload.statement_timeout, seconds=0)
-        if payload.statement_timeout
-        else load_statement_timeout()
-    )
+    max_rows = resolved_payload.max_rows or settings.ask_max_rows
+    statement_timeout = load_statement_timeout(resolved_payload.statement_timeout)
 
     # Get the current schema snapshot for fingerprint comparison
     current_snapshot = introspect_analytics(target_database_url)
@@ -294,18 +296,53 @@ async def replay_audit_record(
         schema_snapshot=current_snapshot,
     )
 
+    summary: str | None = None
+    grounding: GroundingResponse | None = None
+    warnings: list[str] = []
+    if result.replayed:
+        presentation = GroundedPresenter()(
+            PresentationInput(
+                question=record.request.question,
+                columns=tuple(result.columns),
+                rows=tuple(tuple(row) for row in result.rows),
+                truncated=result.truncated,
+                row_count=result.row_count,
+            )
+        )
+        summary = presentation.summary
+        if presentation.grounding is not None:
+            grounding = GroundingResponse.model_validate(presentation.grounding)
+        warnings = list(presentation.warnings)
+
     return ReplayResponse(
         replayed=result.replayed,
         reason=result.reason,
+        request_id=request_id,
+        audit_id=request_id,
         columns=list(result.columns),
-        rows=[list(row) for row in result.rows],
+        rows=jsonable_rows(result.rows),
         truncated=result.truncated,
         row_count=result.row_count,
         execution_latency_ms=result.execution_latency_ms,
         schema_fingerprint_matches=result.schema_fingerprint_matches,
         validated_sql=result.validated_sql,
         error=result.error,
+        summary=summary,
+        grounding=grounding,
+        warnings=warnings,
     )
+
+
+@router.post("/{request_id}/replay", response_model=ReplayResponse)
+async def replay_audit_record(
+    request_id: str,
+    settings: Annotated[Settings, Depends(get_settings)],
+    audit_store: Annotated[AuditStore, Depends(get_audit_store)],
+    payload: ReplayRequest | None = None,
+) -> ReplayResponse:
+    """Revalidate and re-execute the last recorded validated SQL without calling the LLM."""
+
+    return replay_audit_request(request_id, payload, settings, audit_store)
 
 
 # ---------- Ask events (SSE) ----------
@@ -389,33 +426,15 @@ class AskStreamRouter:
                         max_rows=settings.ask_max_rows,
                         llm_client=llm_client,
                         runner=runner,
+                        config_name=payload.config,
                         request_id=request_id,
                         audit_store=audit_store,
                         event_sink=broker.publish,
                         repair=settings.ask_repair_enabled,
                         repair_wall_clock_seconds=settings.ask_repair_wall_clock_seconds,
+                        app_database_url=settings.app_database_url.get_secret_value(),
                     )
-                    # Convert to response dict for SSE
-                    broker.publish_result(
-                        {
-                            "request_id": result.request_id,
-                            "terminal_state": result.terminal_state,
-                            "status": result.status,
-                            "sql": result.sql,
-                            "tables_used": result.tables_used,
-                            "assumptions": result.assumptions,
-                            "columns": result.columns,
-                            "rows": result.rows,
-                            "row_count": result.row_count,
-                            "truncated": result.truncated,
-                            "latency_ms": result.latency_ms,
-                            "llm_latency_ms": result.llm_latency_ms,
-                            "execution_latency_ms": result.execution_latency_ms,
-                            "warnings": result.warnings,
-                            "error": result.error,
-                            "error_code": result.error_code,
-                        }
-                    )
+                    broker.publish_result(result.model_dump(mode="json"))
                     broker.finish(
                         RunState(result.terminal_state)
                         if result.terminal_state

@@ -10,7 +10,8 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from themis_core.index import check_drift_at_startup
 from themis_core.orchestration.audit import AuditStore
@@ -26,11 +27,17 @@ from .ask import (
     get_pipeline_runner,
     run_ask,
 )
-from .audit_api import get_audit_store
-from .config import Settings, get_settings
+from .audit_api import (
+    ReplayRequest,
+    ReplayResponse,
+    get_audit_store,
+    replay_audit_request,
+)
+from .config import Settings, cors_origins_from_env, get_settings
 from .db import check_database
 from .events import stream_persisted_events
 from .migrations import MigrationError, apply_migrations
+from .serialization import audit_record_to_ask_response
 
 
 def get_audit_store_dependency(
@@ -79,6 +86,13 @@ def create_app() -> FastAPI:
         title="themisQL API",
         version="0.1.0",
         lifespan=lifespan,
+    )
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins_from_env(),
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
 
     @application.exception_handler(LLMConfigurationError)
@@ -135,6 +149,7 @@ def create_app() -> FastAPI:
                 max_rows=settings.ask_max_rows,
                 llm_client=llm_client,
                 runner=runner,
+                config_name=payload.config,
                 repair=settings.ask_repair_enabled,
                 repair_wall_clock_seconds=settings.ask_repair_wall_clock_seconds,
                 audit_store=audit_store,
@@ -178,6 +193,34 @@ def create_app() -> FastAPI:
             },
         )
 
+    @application.get("/ask/{request_id}", response_model=AskResponse)
+    def get_ask(
+        request_id: str,
+        audit_store: Annotated[AuditStore, Depends(get_audit_store_dependency)],
+    ) -> AskResponse:
+        """Retrieve the persisted typed answer payload for one request."""
+
+        record = audit_store.get(request_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Request not found")
+        if record.outcome is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Request has no terminal outcome yet",
+            )
+        return audit_record_to_ask_response(record)
+
+    @application.post("/ask/{request_id}/replay", response_model=ReplayResponse)
+    def replay_ask(
+        request_id: str,
+        settings: Annotated[Settings, Depends(get_settings)],
+        audit_store: Annotated[AuditStore, Depends(get_audit_store_dependency)],
+        payload: ReplayRequest | None = None,
+    ) -> ReplayResponse:
+        """Re-execute the recorded validated SQL without calling the LLM."""
+
+        return replay_audit_request(request_id, payload, settings, audit_store)
+
     # POST /ask/stream SSE endpoint
     @application.post("/ask/stream")
     async def ask_stream(
@@ -204,6 +247,7 @@ def create_app() -> FastAPI:
                     max_rows=settings.ask_max_rows,
                     llm_client=llm_client,
                     runner=runner,
+                    config_name=payload.config,
                     request_id=request_id,
                     audit_store=audit_store,
                     event_sink=broker.publish,
@@ -211,27 +255,7 @@ def create_app() -> FastAPI:
                     repair_wall_clock_seconds=settings.ask_repair_wall_clock_seconds,
                     app_database_url=settings.app_database_url.get_secret_value(),
                 )
-                # Convert to response dict for SSE
-                broker.publish_result(
-                    {
-                        "request_id": result.request_id,
-                        "terminal_state": result.terminal_state,
-                        "status": result.status,
-                        "sql": result.sql,
-                        "tables_used": result.tables_used,
-                        "assumptions": result.assumptions,
-                        "columns": result.columns,
-                        "rows": result.rows,
-                        "row_count": result.row_count,
-                        "truncated": result.truncated,
-                        "latency_ms": result.latency_ms,
-                        "llm_latency_ms": result.llm_latency_ms,
-                        "execution_latency_ms": result.execution_latency_ms,
-                        "warnings": result.warnings,
-                        "error": result.error,
-                        "error_code": result.error_code,
-                    }
-                )
+                broker.publish_result(result.model_dump(mode="json"))
                 broker.finish(
                     RunState(result.terminal_state)
                     if result.terminal_state

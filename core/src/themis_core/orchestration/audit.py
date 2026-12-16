@@ -52,6 +52,7 @@ class AuditOutcomeRecord:
     truncated: bool = False
     columns: tuple[str, ...] = ()
     explain_summary: dict[str, Any] | None = None
+    answer_payload: dict[str, Any] | None = None
     completed_at: datetime = field(default_factory=utcnow)
 
 
@@ -203,9 +204,9 @@ class PostgresAuditStore:
                     request_id, terminal_state, status, error_code, error_message,
                     warnings, security_event, total_latency_ms, llm_latency_ms,
                     execution_latency_ms, row_count, truncated, columns, explain_summary,
-                    completed_at
+                    answer_payload, completed_at
                 ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
                 )
                 """,
                 (
@@ -223,6 +224,7 @@ class PostgresAuditStore:
                     outcome.truncated,
                     Jsonb(list(outcome.columns)),
                     Jsonb(outcome.explain_summary) if outcome.explain_summary is not None else None,
+                    Jsonb(outcome.answer_payload) if outcome.answer_payload is not None else None,
                     outcome.completed_at,
                 ),
             )
@@ -275,7 +277,7 @@ class PostgresAuditStore:
                 SELECT request_id::text, terminal_state, status, error_code,
                        error_message, warnings, security_event, total_latency_ms,
                        llm_latency_ms, execution_latency_ms, row_count, truncated,
-                       columns, explain_summary, completed_at
+                       columns, explain_summary, answer_payload, completed_at
                 FROM audit.outcomes
                 WHERE request_id = %s
                 """,
@@ -393,5 +395,6 @@ def _outcome_from_row(row: dict[str, Any]) -> AuditOutcomeRecord:
         truncated=bool(row["truncated"]),
         columns=tuple(str(item) for item in row["columns"]),
         explain_summary=row["explain_summary"],
+        answer_payload=row.get("answer_payload"),
         completed_at=row["completed_at"],
     )

@@ -23,8 +23,11 @@ Green/Yellow/Red rules, `C3` (pruned + glossary + bounded repair + cost gate),
 integration tests. The pure AST guardrail engine, AST-serialized LIMIT
 rewriting, `ValidatedSQL`-only executor, a **216-case** labeled
 benign/adversarial corpus, Hypothesis property fuzzing, and end-to-end
-PostgreSQL 16 sandbox tests are all wired. The frontend (M7) remains a later
-milestone.
+PostgreSQL 16 sandbox tests are all wired. **M7 Steps 1–3** (deterministic
+presenter grounding, `answer_payload` audit persistence, and unified typed API
+contracts with `GET /ask/{id}`, `POST /ask/{id}/replay`, `C0`–`C3` selection and
+local Next.js CORS) are delivered locally; the Next.js frontend (Steps 4–5)
+remains a later milestone.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -47,8 +50,9 @@ What happens:
 2. `app-db` (`pgvector/pgvector:0.8.7-pg16-bookworm`) initializes `themis_app`,
    enables the `vector` extension and applies the idempotent migrations
    `001_audit.sql` (append-only `audit` schema), `002_schema_index.sql`
-   (schema-index tables) and `003_cost_summary.sql` (`explain_summary jsonb` on
-   `audit.attempts` and `audit.outcomes`).
+   (schema-index tables), `003_cost_summary.sql` (`explain_summary jsonb` on
+   `audit.attempts` and `audit.outcomes`) and `004_answer_payload.sql`
+   (`answer_payload jsonb` written on the single append-only outcome insert).
 3. `seed` waits for `target-db` to be healthy, generates the deterministic
    `small` preset (50,000 orders), loads it, recreates the `analytics` views,
    applies grants and runs `ANALYZE`, then exits successfully.
@@ -91,8 +95,8 @@ uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
 ## Repository layout
 
 ```text
-apps/api/   FastAPI app (/healthz, /readyz, C0 /ask) and themis-ask CLI
-apps/web/   reserved for the Next.js frontend (M7)
+apps/api/   FastAPI app (/healthz, /readyz, /ask, SSE, audit/replay, typed contracts)
+apps/web/   Next.js frontend (M7 Steps 4–5; scaffold pending)
 core/       AST guardrails, hardened executor, schema introspection, C0 pipeline,
             M3 orchestration/repair/audit, M4 index/pruning, M5 semantic layer,
             M6 cost gate (plan parser, read-only explainer, rules, gate stage)
@@ -180,8 +184,10 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
 
 - `app-db` enables pgvector and owns the append-only `audit` schema. The API
   startup lifespan applies idempotent migrations (`001_audit.sql`,
-  `002_schema_index.sql`, `003_cost_summary.sql`); the audit store, replay
-  primitives and `explain_summary` JSONB persistence are wired.
+  `002_schema_index.sql`, `003_cost_summary.sql`, `004_answer_payload.sql`); the
+  audit store, replay primitives, `explain_summary` JSONB persistence and final
+  `answer_payload` snapshots are wired. Legacy audits with null answer payloads
+  remain readable through `GET /ask/{id}`.
 - `seed` supports one `small` preset. No `pg_dump` binary is committed; the
   generator is the source of truth. Deferred seed v1 traps are listed in
   `seed/data_card.md`.
@@ -194,8 +200,12 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
   offline semantic linter are complete. M6 adds `CostGateStage` with read-only
   `EXPLAIN (FORMAT JSON)` (never `ANALYZE`), configurable Green/Yellow/Red
   thresholds, `C3_CONFIG` (pruned + glossary + bounded repair + cost gate) and
-  `explain_summary` audit columns. The frontend (M7) does not exist yet; do not
-  expose `/ask` beyond localhost.
+  `explain_summary` audit columns. M7 Steps 1–3 add deterministic grounded
+  summaries with programmatic numeric/entity verification, typed full-provenance
+  responses for `POST /ask`, `/ask/stream`, `GET /ask/{id}`, SSE and
+  `POST /ask/{id}/replay`, plus `config: "c0"|"c1"|"c2"|"c3"` selection and CORS
+  for `http://localhost:3000`. The Next.js frontend (M7 Steps 4–5) does not
+  exist yet; do not expose `/ask` beyond localhost.
 - M6 deviations confirmed for this project: `C3` includes the cost gate (the
   plan's ablation table placed it in C4), and Yellow plans execute normally with
   warnings propagated to `DONE_WITH_WARNINGS` without a reduced timeout.

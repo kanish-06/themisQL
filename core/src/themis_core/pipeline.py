@@ -97,6 +97,11 @@ class PipelineResult:
     events: tuple[TransitionEvent, ...] = ()
     warnings: tuple[str, ...] = ()
     explain_summary: dict[str, Any] | None = None
+    summary: str | None = None
+    grounding: dict[str, Any] | None = None
+    metric_bindings: dict[str, Any] | None = None
+    clarification: dict[str, Any] | None = None
+    answer_payload: dict[str, Any] | None = None
 
 
 C0Runner = Callable[..., PipelineResult]

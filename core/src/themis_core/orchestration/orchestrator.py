@@ -69,7 +69,6 @@ from themis_core.orchestration.stages import (
     GlossaryAwareContextBuilder,
     NoOpTriage,
     PassThroughCostCheck,
-    PassThroughPresenter,
     Presenter,
     PrunedContextBuilder,
     TriageHook,
@@ -78,6 +77,12 @@ from themis_core.orchestration.stages import (
 )
 from themis_core.orchestration.state_machine import RunState, StateMachine
 from themis_core.pipeline import DriftCheckConfig, PipelineResult, PipelineStatus
+from themis_core.presenter import (
+    GroundedPresenter,
+    build_answer_payload,
+    build_clarification,
+    metric_bindings_to_dict,
+)
 from themis_core.role_settings import StatementTimeout, load_statement_timeout
 from themis_core.schema import SchemaSnapshot
 from themis_core.semantic.conformance import check_conformance, conformance_to_failure
@@ -159,7 +164,7 @@ def run_orchestrated(
         cost_hook = CostGateStage(target_database_url, statement_timeout=timeout)
     else:
         cost_hook = PassThroughCostCheck()
-    presenter_hook = presenter or PassThroughPresenter()
+    presenter_hook = presenter or GroundedPresenter()
     model = str(getattr(llm_client, "model", "unknown"))
     base_url_host = str(getattr(llm_client, "base_url_host", "unknown"))
 
@@ -243,6 +248,7 @@ def run_orchestrated(
         )
 
     context = context_hook(question)
+    metric_bindings_payload = metric_bindings_to_dict(context.metric_bindings)
     initial_prompt = build_c0_prompts(question, context.ddl)
     initial_prompt_hash = _hash_prompt(
         initial_prompt.system_prompt,
@@ -369,6 +375,7 @@ def run_orchestrated(
                 error_code=error_code,
                 warnings=(),
                 drift_warnings=(),
+                metric_bindings=metric_bindings_payload,
             )
 
         llm_latency_ms = (time.perf_counter() - llm_started) * 1000.0
@@ -417,6 +424,7 @@ def run_orchestrated(
                 error_code=None,
                 warnings=(),
                 drift_warnings=(),
+                metric_bindings=metric_bindings_payload,
             )
 
         if ledger.is_duplicate(raw_sql):
@@ -473,6 +481,7 @@ def run_orchestrated(
                 error_code="duplicate_sql_attempt",
                 warnings=(),
                 drift_warnings=(),
+                metric_bindings=metric_bindings_payload,
             )
 
         sql_fingerprint = ledger.record_attempt(attempt_number, raw_sql)
@@ -542,6 +551,7 @@ def run_orchestrated(
                     error_code=failure.error_code,
                     warnings=(),
                     drift_warnings=(),
+                    metric_bindings=metric_bindings_payload,
                 )
 
             decision = ledger.reserve_repair(failure, attempt_number=attempt_number)
@@ -596,6 +606,7 @@ def run_orchestrated(
                 error_code=failure.error_code,
                 warnings=(),
                 drift_warnings=(),
+                metric_bindings=metric_bindings_payload,
             )
 
         assert isinstance(validated, ValidatedSQL)
@@ -681,6 +692,7 @@ def run_orchestrated(
                     error_code=failure.error_code,
                     warnings=(),
                     drift_warnings=(),
+                    metric_bindings=metric_bindings_payload,
                 )
 
         machine.transition(
@@ -775,6 +787,7 @@ def run_orchestrated(
                 error_code=failure.error_code,
                 warnings=(),
                 drift_warnings=(),
+                metric_bindings=metric_bindings_payload,
                 explain_summary=explain_summary_payload,
             )
 
@@ -871,6 +884,7 @@ def run_orchestrated(
                 error_code=failure.error_code,
                 warnings=(),
                 drift_warnings=(),
+                metric_bindings=metric_bindings_payload,
                 explain_summary=explain_summary_payload,
             )
 
@@ -941,6 +955,9 @@ def run_orchestrated(
             warnings=tuple(warnings),
             drift_warnings=tuple(drift_warnings),
             explain_summary=explain_summary_payload,
+            metric_bindings=metric_bindings_payload,
+            summary=presentation.summary,
+            grounding=presentation.grounding,
         )
 
 
@@ -1052,11 +1069,58 @@ def _finish(
     warnings: tuple[str, ...],
     drift_warnings: tuple[str, ...] = (),
     explain_summary: dict[str, Any] | None = None,
+    summary: str | None = None,
+    grounding: dict[str, Any] | None = None,
+    metric_bindings: dict[str, Any] | None = None,
 ) -> PipelineResult:
     total_latency_ms = (time.perf_counter() - started) * 1000.0
     security_event = any(event.security_event for event in machine.events)
     # Combine regular warnings with drift warnings
     all_warnings = tuple(warnings) + tuple(drift_warnings)
+    final_sql = (
+        validated.sql
+        if terminal in {RunState.DONE, RunState.DONE_WITH_WARNINGS} and validated is not None
+        else response.sql
+        if response is not None
+        else None
+    )
+    assumptions = tuple(response.assumptions) if response is not None else ()
+    clarification = (
+        build_clarification(
+            error=error,
+            assumptions=assumptions,
+            metric_bindings=metric_bindings,
+        )
+        if terminal is RunState.NEEDS_CLARIFICATION
+        else None
+    )
+    answer_payload = build_answer_payload(
+        request_id=request_id,
+        question=question,
+        status=status.value,
+        terminal_state=terminal.value,
+        sql=final_sql,
+        validated_sql=validated.sql if validated is not None else None,
+        tables_used=tuple(response.tables_used) if response is not None else (),
+        assumptions=assumptions,
+        columns=execution.columns if execution is not None else (),
+        rows=execution.rows if execution is not None else (),
+        row_count=execution.row_count if execution is not None else 0,
+        truncated=execution.truncated if execution is not None else False,
+        total_latency_ms=total_latency_ms,
+        llm_latency_ms=llm_latency_ms,
+        execution_latency_ms=execution_latency_ms,
+        warnings=all_warnings,
+        error=error,
+        error_code=error_code,
+        summary=summary,
+        grounding=grounding,
+        metric_bindings=metric_bindings,
+        explain_summary=explain_summary,
+        attempts_used=len(attempts),
+        config=config,
+        clarification=clarification,
+    )
     audit.finish_request(
         AuditOutcomeRecord(
             request_id=request_id,
@@ -1073,21 +1137,16 @@ def _finish(
             truncated=execution.truncated if execution is not None else False,
             columns=execution.columns if execution is not None else (),
             explain_summary=explain_summary,
+            answer_payload=answer_payload,
             completed_at=utcnow(),
         )
     )
     return PipelineResult(
         question=question,
         status=status,
-        sql=(
-            validated.sql
-            if terminal in {RunState.DONE, RunState.DONE_WITH_WARNINGS} and validated is not None
-            else response.sql
-            if response is not None
-            else None
-        ),
+        sql=final_sql,
         tables_used=tuple(response.tables_used) if response is not None else (),
-        assumptions=tuple(response.assumptions) if response is not None else (),
+        assumptions=assumptions,
         columns=execution.columns if execution is not None else (),
         rows=execution.rows if execution is not None else (),
         truncated=execution.truncated if execution is not None else False,
@@ -1110,8 +1169,13 @@ def _finish(
         terminal_state=terminal,
         attempts=attempts,
         events=machine.events,
-        warnings=warnings,
+        warnings=all_warnings,
         explain_summary=explain_summary,
+        summary=summary,
+        grounding=grounding,
+        metric_bindings=metric_bindings,
+        clarification=clarification,
+        answer_payload=answer_payload,
     )
 
 

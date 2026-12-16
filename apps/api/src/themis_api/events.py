@@ -155,7 +155,11 @@ async def stream_persisted_events(
             yield format_sse(event)
 
     if record.outcome is not None:
-        # Already terminal - close cleanly
+        # Already terminal - emit the same typed result frame as live SSE.
+        from .serialization import audit_record_to_ask_response
+
+        terminal_response = audit_record_to_ask_response(record)
+        yield format_sse_result(request_id, terminal_response.model_dump(mode="json"))
         return
 
     # Tail live events
@@ -177,6 +181,10 @@ async def stream_persisted_events(
         last_seq = record.events[-1].seq if record.events else last_seq
 
         if record.outcome is not None:
+            from .serialization import audit_record_to_ask_response
+
+            terminal_response = audit_record_to_ask_response(record)
+            yield format_sse_result(request_id, terminal_response.model_dump(mode="json"))
             break
 
 

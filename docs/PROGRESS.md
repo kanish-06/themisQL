@@ -347,4 +347,32 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
 ## 5. Next steps
 
 1. **Review and commit checkpoint for M6 Steps 4–6:** inspect `eval/src/themis_eval/{cli,baseline}.py`, `eval/tests/test_eval_cli.py`, `eval/tests/test_baseline.py`, `tests/integration/test_cost_gate.py`, the shared-`app_db` assertion change in `tests/integration/test_schema_index_pruning.py`, and the updated docs; rerun the quality gate above.
-2. **M7 (next milestone):** Dual-pane UX (answer pane, inspector tabs, chart chooser, grounding check, feedback/flagging, history) and presenter grounding on glossary bindings/cost metadata; frontend reserved under `apps/web/`.
+2. **M7 (in progress):** Steps 1–3 below are delivered locally (presenter grounding, answer payload persistence, typed API contracts). Steps 4–5 (Next.js workspace/results/provenance UI) and Step 6 (final end-to-end integration/docs gate) remain.
+
+---
+
+### M7 Presenter Grounding, Web Frontend and Final Evaluation — Steps 1–3 delivered locally (uncommitted)
+
+- **Step 1 — deterministic grounded presenter (`core/src/themis_core/presenter/`):**
+  - Added `models.py` (`GroundingIssue`, `GroundingReport`), `grounding.py` (`build_summary`, `verify_grounding`), `grounded.py` (`GroundedPresenter`) and `provenance.py` (`metric_bindings_to_dict`, `build_clarification`, `build_answer_payload`, config preset labels, JSON-safe cell encoding).
+  - Summaries are rendered directly from returned rows/columns (single-row assignments, multi-row row/column counts with truncation marker, zero-row notice). `verify_grounding` checks every numeric claim against returned cells, row count and column count after normalizing currency symbols, thousands separators, percentages (`12.5%` ↔ `0.125`/`12.5`) and standard 0–2 decimal rounding; backticked entities must match returned columns/cells or supplied provenance entities. Any ungrounded claim rejects the whole summary, appends the structured `summary_grounding_failed` warning and preserves the structured issue report for the UI.
+  - `GroundedPresenter` is now the default presenter in `run_orchestrated`; `PresentationInput`/`Presentation`/`PipelineResult` carry `row_count`, `summary`, `grounding`, `metric_bindings`, `clarification` and `answer_payload`. Safe degradation on presenter errors remains table-only.
+- **Step 2 — append-only answer payload persistence:**
+  - Added idempotent migration `infra/app-db/migrations/004_answer_payload.sql` (`audit.outcomes.answer_payload jsonb`, version `004_answer_payload`). Because existing outcome/attempt rows are protected by `SQLSTATE 55000` triggers, the payload is written only as part of the single terminal `INSERT` in `PostgresAuditStore.finish_request`; no `UPDATE` path was added.
+  - `AuditOutcomeRecord` and `PostgresAuditStore.get` read/write `answer_payload`; legacy rows with `answer_payload IS NULL` are handled gracefully in `GET /ask/{id}`.
+  - `build_answer_payload` packages `validated_sql`, `tables_used`, `metric_bindings`, `assumptions`, `warnings`, `explain_summary`, `attempts_used`, `audit_id`, `replay_endpoint`, rows/columns/summary/grounding/clarification and config label.
+- **Step 3 — unified typed API contracts, endpoints and CORS:**
+  - Added `apps/api/src/themis_api/serialization.py` plus typed Pydantic grounding/metric/ambiguity/example/clarification models in `ask.py`; `ASK` request accepts optional case-insensitive `config` in `c0`–`c3` while preserving the legacy repair-capable C0 default when omitted.
+  - Added `GET /ask/{id}` (typed persisted payload with legacy-null fallback, 404/409 handling) and `POST /ask/{id}/replay` (one-click replay without LLM, re-runs guardrail+executor and re-grounds the replayed rows with `summary`/`grounding`/`warnings`; `/audit/{id}/replay` shares the same helper and now also accepts an empty body). Fixed replay timeout parsing to use `load_statement_timeout`.
+  - Extended `Provenance` with full grounding/provenance metadata and made `POST /ask`, `POST /ask/stream`, persisted `GET /ask/{id}/events` (now emits a terminal typed `result` frame), and replay responses shape-compatible for the web UI.
+  - Added CORS middleware for `http://localhost:3000` and `http://127.0.0.1:3000` with `CORS_ORIGINS` override (documented in `.env.example`, `README.md`, and `apps/api/README.md`).
+  - Tests: added `core/tests/test_presenter_grounding.py` (grounded summary, format/percent/rounding normalization, ungrounded number/entity rejection, tamper-drop fallback, provenance payload match); extended `core/tests/test_orchestrator.py` for grounded summary + persisted answer payload; extended `apps/api/tests/test_ask.py` for `C0`–`C2` selection, CORS, persisted/legacy `GET /ask/{id}`, 404 and full SSE result payload.
+- **Verification for Steps 1–3 (local):**
+  - `uv run pytest core/tests/test_presenter_grounding.py core/tests/test_orchestrator.py core/tests/test_stages.py core/tests/test_pipeline.py core/tests/test_audit_store.py apps/api/tests -q` — **66 passed** (before full suite; includes all targeted files).
+  - `uv run pytest -m "not integration" -q` — **717 passed, 52 deselected** (only the pre-existing Starlette/httpx deprecation warning).
+  - `uv run pytest tests/integration/test_audit_persistence_replay.py tests/integration/test_orchestrator_audit.py -q` — **18 passed** against real PostgreSQL 16 testcontainers, confirming migration `004_answer_payload` and append-only audit/replay compatibility.
+  - `uv run ruff format --check .` — **154 files already formatted**.
+  - `uv run ruff check .` — **All checks passed**.
+  - `uv run mypy` — **no issues found in 141 source files**.
+  - `uv.lock` unchanged; no third-party dependency added and no state-changing git commands run.
+- **Remaining M7 work:** Step 4/5 Next.js App Router frontend under `apps/web` (ask workspace, live SSE timeline, results/export, provenance drawer, replay, clarification/unsafe/cost states), then Step 6 end-to-end API+presenter integration test under `tests/integration/`, frontend build/type checks, `apps/web/README.md` and final docs/quality gate.

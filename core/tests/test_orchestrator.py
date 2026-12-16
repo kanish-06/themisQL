@@ -825,3 +825,30 @@ def test_cost_yellow_warning_routes_to_done_with_warnings() -> None:
     assert store.outcomes[0].terminal_state is RunState.DONE_WITH_WARNINGS
     assert warning in store.outcomes[0].warnings
     assert store.outcomes[0].explain_summary == _explain_summary().to_dict()
+
+
+def test_default_presenter_grounds_summary_and_persists_answer_payload() -> None:
+    store = _RecordingAuditStore()
+    llm = _SequenceLLM(_response(HAPPY_SQL))
+    executor = _SequenceExecutor(_execution())
+
+    result = _run(llm, executor, store=store)
+
+    assert result.summary == "The query returned 1 row: `product_count` = 160."
+    assert result.grounding is not None
+    assert result.grounding["passed"] is True
+    assert result.answer_payload is not None
+    assert store.outcomes[0].answer_payload == result.answer_payload
+    payload = result.answer_payload
+    assert payload["request_id"] == result.request_id
+    assert payload["audit_id"] == result.request_id
+    assert payload["replay_endpoint"] == f"/ask/{result.request_id}/replay"
+    assert payload["summary"] == result.summary
+    assert payload["grounding"] == result.grounding
+    assert payload["validated_sql"] == result.validated_sql
+    assert payload["columns"] == ["product_count"]
+    assert payload["rows"] == [[160]]
+    assert payload["assumptions"] == list(result.assumptions)
+    assert payload["warnings"] == list(result.warnings)
+    assert payload["attempts_used"] == len(result.attempts)
+    assert payload["config_label"] == "C0_REPAIR"

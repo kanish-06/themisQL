@@ -1,13 +1,16 @@
 import datetime as dt
+import json
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from themis_api.ask import get_c0_runner, get_llm_client, get_pipeline_runner
+from themis_api.audit_api import get_audit_store
 from themis_api.config import Settings, get_settings
-from themis_api.main import create_app
-from themis_core.config import C0_CONFIG
+from themis_api.main import create_app, get_audit_store_dependency
+from themis_core.config import C0_CONFIG, C2_CONFIG
 from themis_core.executor import ExecutionError
 from themis_core.guardrails import (
     CheckStatus,
@@ -16,7 +19,15 @@ from themis_core.guardrails import (
     GuardrailRejectionCode,
     GuardrailReport,
 )
+from themis_core.orchestration.attempts import AttemptRecord
+from themis_core.orchestration.audit import (
+    AuditOutcomeRecord,
+    AuditRecord,
+    AuditRequestRecord,
+)
+from themis_core.orchestration.state_machine import RunState
 from themis_core.pipeline import PipelineResult, PipelineStatus
+from themis_core.presenter import build_answer_payload
 from themis_llm import LLMConfigurationError, LLMHTTPError, LLMRequest, LLMResponse
 
 
@@ -65,6 +76,7 @@ def _pipeline_result(
 def _client_with(
     *,
     runner: Any = None,
+    audit_store: Any = None,
 ) -> TestClient:
     app = create_app()
     settings = Settings.model_validate(
@@ -78,6 +90,9 @@ def _client_with(
         runner or (lambda *a, **k: _pipeline_result())
     )
     app.dependency_overrides[get_llm_client] = lambda: _UnusedLLM()
+    if audit_store is not None:
+        app.dependency_overrides[get_audit_store_dependency] = lambda: audit_store
+        app.dependency_overrides[get_audit_store] = lambda: audit_store
     return TestClient(app)
 
 
@@ -98,7 +113,7 @@ def test_ask_returns_sql_rows_latency_and_provenance() -> None:
     assert body["execution_latency_ms"] == 3.0
     assert body["tables_used"] == ["analytics.products"]
     assert body["provenance"] == {
-        "config": "c0",
+        "config": "C0",
         "schema_mode": "full_ddl",
         "schema_fingerprint": "f" * 64,
         "prompt_hash": "p" * 64,
@@ -106,10 +121,22 @@ def test_ask_returns_sql_rows_latency_and_provenance() -> None:
         "base_url_host": "llm.example",
         "statement_timeout": "3s",
         "max_rows": 200,
+        "validated_sql": "SELECT count(*) FROM analytics.products",
+        "tables_used": ["analytics.products"],
+        "metric_bindings": None,
+        "assumptions": ["products means the curated view"],
+        "warnings": [],
+        "explain_summary": None,
+        "attempts_used": 0,
+        "audit_id": None,
+        "replay_endpoint": None,
         "guardrail_report": None,
         "row_encoding": "decimal_as_string_dates_iso8601",
         "executor_safety": "ast_guardrail_validated_readonly",
     }
+    assert body["summary"] is None
+    assert body["grounding"] is None
+    assert body["clarification"] is None
 
 
 def test_ask_reports_needs_clarification() -> None:
@@ -241,3 +268,237 @@ def test_ask_maps_direct_guardrail_rejection_to_400() -> None:
     body = response.json()
     assert body["status"] == "error"
     assert body["error_code"] == "forbidden_function"
+
+
+def test_ask_selects_config_preset_for_ui() -> None:
+    seen: dict[str, Any] = {}
+
+    def runner(*args: Any, **kwargs: Any) -> PipelineResult:
+        seen["config"] = kwargs["config"]
+        return replace(_pipeline_result(), config=kwargs["config"])
+
+    response = _client_with(runner=runner).post(
+        "/ask",
+        json={"question": "q", "config": "C2"},
+    )
+
+    assert response.status_code == 200
+    assert seen["config"] == C2_CONFIG
+    assert response.json()["provenance"]["config"] == "C2"
+
+
+def test_ask_requires_valid_config_preset() -> None:
+    response = _client_with().post("/ask", json={"question": "q", "config": "c9"})
+
+    assert response.status_code == 422
+
+
+def test_cors_allows_local_nextjs_origin() -> None:
+    origin = "http://localhost:3000"
+    response = _client_with().options(
+        "/ask",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
+
+
+class _StaticAuditStore:
+    def __init__(self, record: AuditRecord | None) -> None:
+        self._record = record
+
+    def get(self, request_id: str) -> AuditRecord | None:
+        if self._record is not None and self._record.request.request_id == request_id:
+            return self._record
+        return None
+
+    def list_events(self, request_id: str) -> tuple[Any, ...]:
+        return ()
+
+
+def _stored_audit_record(*, with_payload: bool = True) -> AuditRecord:
+    request_id = "00000000-0000-0000-0000-000000000222"
+    request = AuditRequestRecord(
+        request_id=request_id,
+        question="What was revenue?",
+        config={
+            "schema_mode": "pruned",
+            "glossary": True,
+            "repair": False,
+            "cost_gate": False,
+        },
+        schema_mode="pruned",
+        schema_fingerprint="f" * 64,
+        prompt_hash="p" * 64,
+        model="test-model",
+        base_url_host="llm.example",
+        statement_timeout="3s",
+        max_rows=200,
+    )
+    attempt = AttemptRecord(
+        request_id=request_id,
+        attempt_number=1,
+        prompt_hash="p" * 64,
+        raw_sql="SELECT SUM(amount) FROM analytics.orders",
+        validated_sql="SELECT SUM(amount) FROM analytics.orders LIMIT 200",
+        guardrail_report={"passed": True},
+    )
+    payload = (
+        build_answer_payload(
+            request_id=request_id,
+            question=request.question,
+            status="answered",
+            terminal_state="done",
+            sql=attempt.raw_sql,
+            validated_sql=attempt.validated_sql,
+            tables_used=("analytics.orders",),
+            assumptions=("revenue means gross revenue",),
+            columns=("gross_revenue",),
+            rows=((Decimal("1234.50"),),),
+            row_count=1,
+            truncated=False,
+            total_latency_ms=15.0,
+            llm_latency_ms=10.0,
+            execution_latency_ms=3.0,
+            warnings=(),
+            error=None,
+            error_code=None,
+            summary="The query returned 1 row: `gross_revenue` = 1234.50.",
+            grounding={"checked": True, "passed": True, "summary_retained": True},
+            metric_bindings={
+                "metrics": [
+                    {
+                        "id": "gross_revenue",
+                        "name": "Gross Revenue",
+                        "match_type": "exact",
+                        "matched_term": "revenue",
+                        "status": "certified",
+                        "description": "Revenue before returns",
+                        "grain": "order",
+                        "expression": "SUM(orders.amount)",
+                        "canonical_filters": [],
+                        "allowed_dimensions": [],
+                        "caveats": None,
+                    }
+                ],
+                "entities": [],
+                "ambiguities": [],
+                "required_filters": [],
+                "default_exclusions": [],
+                "join_grain": "order",
+                "top_k_examples": [],
+            },
+            explain_summary={"total_cost": 1.2, "risk": "green"},
+            attempts_used=1,
+            config=C2_CONFIG,
+            clarification=None,
+        )
+        if with_payload
+        else None
+    )
+    outcome = AuditOutcomeRecord(
+        request_id=request_id,
+        terminal_state=RunState.DONE,
+        status="answered",
+        warnings=(),
+        row_count=1,
+        truncated=False,
+        columns=("gross_revenue",),
+        explain_summary={"total_cost": 1.2, "risk": "green"},
+        answer_payload=payload,
+    )
+    return AuditRecord(
+        request=request,
+        events=(),
+        attempts=(attempt,),
+        outcome=outcome,
+    )
+
+
+def test_get_ask_returns_persisted_typed_payload() -> None:
+    record = _stored_audit_record()
+    client = _client_with(audit_store=_StaticAuditStore(record))
+
+    response = client.get(f"/ask/{record.request.request_id}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["summary"] == "The query returned 1 row: `gross_revenue` = 1234.50."
+    assert body["grounding"]["passed"] is True
+    assert body["rows"] == [["1234.50"]]
+    assert body["provenance"]["config"] == "C2"
+    assert body["provenance"]["audit_id"] == record.request.request_id
+    assert body["provenance"]["replay_endpoint"] == f"/ask/{record.request.request_id}/replay"
+    assert body["provenance"]["metric_bindings"]["metrics"][0]["id"] == "gross_revenue"
+    assert body["provenance"]["explain_summary"] == {"total_cost": 1.2, "risk": "green"}
+    assert (
+        body["provenance"]["validated_sql"] == "SELECT SUM(amount) FROM analytics.orders LIMIT 200"
+    )
+    assert body["attempts"][0]["validated_sql"] == (
+        "SELECT SUM(amount) FROM analytics.orders LIMIT 200"
+    )
+
+
+def test_get_ask_handles_legacy_null_answer_payload() -> None:
+    record = _stored_audit_record(with_payload=False)
+    client = _client_with(audit_store=_StaticAuditStore(record))
+
+    response = client.get(f"/ask/{record.request.request_id}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["summary"] is None
+    assert body["grounding"] is None
+    assert body["rows"] == []
+    assert body["columns"] == ["gross_revenue"]
+    assert body["sql"] == "SELECT SUM(amount) FROM analytics.orders LIMIT 200"
+    assert body["provenance"]["config"] == "C2"
+    assert body["provenance"]["validated_sql"] == (
+        "SELECT SUM(amount) FROM analytics.orders LIMIT 200"
+    )
+
+
+def test_get_ask_returns_404_for_unknown_request() -> None:
+    client = _client_with(audit_store=_StaticAuditStore(None))
+
+    response = client.get("/ask/00000000-0000-0000-0000-000000000999")
+
+    assert response.status_code == 404
+
+
+def test_ask_stream_publishes_full_typed_result_payload() -> None:
+    def runner(*args: Any, **kwargs: Any) -> PipelineResult:
+        return replace(
+            _pipeline_result(),
+            request_id=kwargs["request_id"],
+            terminal_state=RunState.DONE,
+            summary="The query returned 1 row: `total` = 12.34.",
+            grounding={"checked": True, "passed": True, "summary_retained": True},
+        )
+
+    client = _client_with(
+        runner=runner,
+        audit_store=_StaticAuditStore(None),
+    )
+
+    response = client.post("/ask/stream", json={"question": "q", "config": "c0"})
+
+    assert response.status_code == 200
+    result_frames = []
+    for block in response.text.split("\n\n"):
+        if "event: result" in block:
+            data_line = next(line for line in block.splitlines() if line.startswith("data: "))
+            result_frames.append(json.loads(data_line.removeprefix("data: ")))
+    assert len(result_frames) == 1
+    payload = result_frames[0]
+    assert payload["terminal_state"] == "done"
+    assert payload["summary"] == "The query returned 1 row: `total` = 12.34."
+    assert payload["provenance"]["config"] == "C0"
+    assert payload["provenance"]["replay_endpoint"].endswith("/replay")
+    assert payload["attempts"] == []
+    assert payload["events"] == []
