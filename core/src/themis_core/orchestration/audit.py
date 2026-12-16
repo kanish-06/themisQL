@@ -51,6 +51,7 @@ class AuditOutcomeRecord:
     row_count: int | None = None
     truncated: bool = False
     columns: tuple[str, ...] = ()
+    explain_summary: dict[str, Any] | None = None
     completed_at: datetime = field(default_factory=utcnow)
 
 
@@ -166,9 +167,9 @@ class PostgresAuditStore:
                     request_id, attempt_number, prompt_hash, raw_sql, validated_sql,
                     failure_class, sanitized_error, guardrail_report, latency_ms,
                     prompt_tokens, completion_tokens, sql_fingerprint, security_event,
-                    llm_latency_ms, execution_latency_ms, created_at
+                    llm_latency_ms, execution_latency_ms, explain_summary, created_at
                 ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
                 )
                 """,
                 (
@@ -189,6 +190,7 @@ class PostgresAuditStore:
                     attempt.security_event,
                     attempt.llm_latency_ms,
                     attempt.execution_latency_ms,
+                    Jsonb(attempt.explain_summary) if attempt.explain_summary is not None else None,
                     attempt.created_at,
                 ),
             )
@@ -200,9 +202,10 @@ class PostgresAuditStore:
                 INSERT INTO audit.outcomes (
                     request_id, terminal_state, status, error_code, error_message,
                     warnings, security_event, total_latency_ms, llm_latency_ms,
-                    execution_latency_ms, row_count, truncated, columns, completed_at
+                    execution_latency_ms, row_count, truncated, columns, explain_summary,
+                    completed_at
                 ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
                 )
                 """,
                 (
@@ -219,6 +222,7 @@ class PostgresAuditStore:
                     outcome.row_count,
                     outcome.truncated,
                     Jsonb(list(outcome.columns)),
+                    Jsonb(outcome.explain_summary) if outcome.explain_summary is not None else None,
                     outcome.completed_at,
                 ),
             )
@@ -257,7 +261,7 @@ class PostgresAuditStore:
                        validated_sql, failure_class, sanitized_error,
                        guardrail_report, latency_ms, prompt_tokens,
                        completion_tokens, sql_fingerprint, security_event,
-                       llm_latency_ms, execution_latency_ms, created_at
+                       llm_latency_ms, execution_latency_ms, explain_summary, created_at
                 FROM audit.attempts
                 WHERE request_id = %s
                 ORDER BY attempt_number
@@ -271,7 +275,7 @@ class PostgresAuditStore:
                 SELECT request_id::text, terminal_state, status, error_code,
                        error_message, warnings, security_event, total_latency_ms,
                        llm_latency_ms, execution_latency_ms, row_count, truncated,
-                       columns, completed_at
+                       columns, explain_summary, completed_at
                 FROM audit.outcomes
                 WHERE request_id = %s
                 """,
@@ -368,6 +372,7 @@ def _attempt_from_row(row: dict[str, Any]) -> AttemptRecord:
         security_event=bool(row["security_event"]),
         llm_latency_ms=row["llm_latency_ms"],
         execution_latency_ms=row["execution_latency_ms"],
+        explain_summary=row["explain_summary"],
         created_at=row["created_at"],
     )
 
@@ -387,5 +392,6 @@ def _outcome_from_row(row: dict[str, Any]) -> AuditOutcomeRecord:
         row_count=row["row_count"],
         truncated=bool(row["truncated"]),
         columns=tuple(str(item) for item in row["columns"]),
+        explain_summary=row["explain_summary"],
         completed_at=row["completed_at"],
     )

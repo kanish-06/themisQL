@@ -29,6 +29,7 @@ class AttemptRecord:
     security_event: bool = False
     llm_latency_ms: float | None = None
     execution_latency_ms: float | None = None
+    explain_summary: dict[str, Any] | None = None
     created_at: datetime = field(default_factory=utcnow)
 
     def __post_init__(self) -> None:

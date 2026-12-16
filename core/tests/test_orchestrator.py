@@ -13,6 +13,7 @@ from themis_core.config import (
     PipelineConfig,
     SchemaMode,
 )
+from themis_core.cost.plan import ExplainSummary
 from themis_core.executor import ExecutionError, ExecutionResult
 from themis_core.guardrails import ValidatedSQL
 from themis_core.orchestration.attempts import AttemptRecord
@@ -26,6 +27,8 @@ from themis_core.orchestration.failures import FailureClass
 from themis_core.orchestration.orchestrator import run_orchestrated
 from themis_core.orchestration.stages import (
     ContextBuildResult,
+    CostAssessment,
+    CostVerdict,
     TriageDecision,
     TriageKind,
 )
@@ -603,3 +606,222 @@ def test_invalid_question_is_rejected_before_audit() -> None:
         )
 
     assert store.requests == []
+
+
+class _SequenceCostHook:
+    def __init__(self, *assessments: CostAssessment) -> None:
+        self._assessments = list(assessments)
+        self.calls: list[tuple[object, int]] = []
+
+    def __call__(
+        self,
+        question: str,
+        validated: object,
+        snapshot: SchemaSnapshot,
+        attempt_number: int,
+    ) -> CostAssessment:
+        self.calls.append((validated, attempt_number))
+        if not self._assessments:
+            raise AssertionError("unexpected cost hook call")
+        return self._assessments.pop(0)
+
+
+def _explain_summary() -> ExplainSummary:
+    return ExplainSummary(
+        root_node_type="Nested Loop",
+        root_total_cost=500_000.0,
+        root_plan_rows=1_000_000.0,
+        max_plan_rows=1_000_000.0,
+        max_scan_rows=50_000.0,
+        node_count=4,
+        plan_digest="a" * 64,
+    )
+
+
+def _cost_assessment(
+    verdict: CostVerdict,
+    *,
+    reason: str = "",
+    warnings: tuple[str, ...] = (),
+    hints: tuple[str, ...] = (),
+) -> CostAssessment:
+    return CostAssessment(
+        verdict=verdict,
+        reason=reason,
+        plan_digest="a" * 64,
+        estimated_rows=1_000_000,
+        warnings=warnings,
+        hints=hints,
+        explain_summary=_explain_summary(),
+        payload={"explain_summary": _explain_summary().to_dict()},
+    )
+
+
+def _cost_gate_config(*, repair: bool) -> PipelineConfig:
+    return PipelineConfig(
+        schema_mode=SchemaMode.FULL_DDL,
+        glossary=False,
+        repair=repair,
+        cost_gate=True,
+    )
+
+
+def test_cost_red_repairs_with_deterministic_hints_and_single_cost_check_per_attempt() -> None:
+    store = _RecordingAuditStore()
+    hint = "Add an explicit join condition between the joined tables."
+    red = _cost_assessment(
+        CostVerdict.RED,
+        reason="cartesian join: nested loop has no join condition",
+        hints=(hint,),
+    )
+    green = _cost_assessment(CostVerdict.GREEN, reason="")
+    hook = _SequenceCostHook(red, green)
+    llm = _SequenceLLM(_response(HAPPY_SQL), _response(REPAIRED_SQL))
+    executor = _SequenceExecutor(_execution())
+
+    result = _run(
+        llm,
+        executor,
+        config=_cost_gate_config(repair=True),
+        store=store,
+        cost_check=hook,
+    )
+
+    assert result.status is PipelineStatus.ANSWERED
+    assert result.terminal_state is RunState.DONE
+    assert len(llm.requests) == 2
+    assert len(result.attempts) == 2
+    first = result.attempts[0]
+    assert first.failure_class is FailureClass.COST_RED
+    assert first.explain_summary == _explain_summary().to_dict()
+    assert hook.calls[0][1] == 1
+    assert hook.calls[1][1] == 2
+    # Cost hook receives a guardrail-minted ValidatedSQL object.
+    validated_arg = hook.calls[0][0]
+    assert isinstance(validated_arg, ValidatedSQL)
+    repair_prompt = llm.requests[1].user_prompt
+    assert "cost_red" in repair_prompt
+    assert hint in repair_prompt
+    assert "Attempt: 2 of 3" in repair_prompt
+    assert [event.to_state for event in result.events] == [
+        RunState.RECEIVED,
+        RunState.TRIAGE,
+        RunState.CONTEXT_BUILD,
+        RunState.GENERATE,
+        RunState.VALIDATE,
+        RunState.COST_CHECK,
+        RunState.GENERATE,
+        RunState.VALIDATE,
+        RunState.COST_CHECK,
+        RunState.EXECUTE,
+        RunState.PRESENT,
+        RunState.DONE,
+    ]
+    cost_events = [event for event in result.events if event.to_state is RunState.COST_CHECK]
+    assert [event.attempt_number for event in cost_events] == [1, 2]
+    assert result.explain_summary == _explain_summary().to_dict()
+    assert store.attempts[0].explain_summary == _explain_summary().to_dict()
+    assert store.outcomes[0].explain_summary == _explain_summary().to_dict()
+
+
+def test_cost_red_without_repair_rejects_cleanly_with_diagnostics() -> None:
+    store = _RecordingAuditStore()
+    hint = "Add a selective WHERE filter on the scanned relation."
+    red = _cost_assessment(
+        CostVerdict.RED,
+        reason="estimated total cost exceeds max_total_cost",
+        hints=(hint,),
+    )
+    hook = _SequenceCostHook(red)
+    llm = _SequenceLLM(_response(HAPPY_SQL))
+    executor = _SequenceExecutor()
+
+    result = _run(
+        llm,
+        executor,
+        config=_cost_gate_config(repair=False),
+        store=store,
+        cost_check=hook,
+    )
+
+    assert result.status is PipelineStatus.REJECTED_COST
+    assert result.terminal_state is RunState.REJECTED_COST
+    assert result.error_code == "cost_red"
+    assert result.error is not None
+    assert hint in result.error
+    assert result.explain_summary == _explain_summary().to_dict()
+    assert len(llm.requests) == 1
+    assert executor.calls == []
+    assert [event.to_state for event in result.events] == [
+        RunState.RECEIVED,
+        RunState.TRIAGE,
+        RunState.CONTEXT_BUILD,
+        RunState.GENERATE,
+        RunState.VALIDATE,
+        RunState.COST_CHECK,
+        RunState.REJECTED_COST,
+    ]
+    assert result.events[-1].payload["failure_class"] == "cost_red"
+    assert result.events[-1].payload["error_code"] == "cost_red"
+    assert store.attempts[0].failure_class is FailureClass.COST_RED
+    assert store.attempts[0].explain_summary == _explain_summary().to_dict()
+    assert store.outcomes[0].terminal_state is RunState.REJECTED_COST
+    assert store.outcomes[0].error_code == "cost_red"
+    assert store.outcomes[0].explain_summary == _explain_summary().to_dict()
+
+
+def test_cost_red_with_exhausted_budget_terminates_in_rejected_cost() -> None:
+    red = _cost_assessment(CostVerdict.RED, reason="cartesian join", hints=("Add a join.",))
+    hook = _SequenceCostHook(red)
+    llm = _SequenceLLM(_response(HAPPY_SQL))
+    executor = _SequenceExecutor()
+
+    result = _run(
+        llm,
+        executor,
+        config=_cost_gate_config(repair=True),
+        cost_check=hook,
+        max_generation_attempts=1,
+    )
+
+    assert result.terminal_state is RunState.REJECTED_COST
+    assert len(llm.requests) == 1
+    assert executor.calls == []
+    assert result.events[-1].payload["repair_reason"] == "budget_exhausted"
+
+
+def test_cost_yellow_warning_routes_to_done_with_warnings() -> None:
+    store = _RecordingAuditStore()
+    warning = "cost_warning_large_seq_scan: unfiltered sequential scan on orders"
+    yellow = _cost_assessment(CostVerdict.YELLOW, warnings=(warning,))
+    hook = _SequenceCostHook(yellow)
+    llm = _SequenceLLM(_response(HAPPY_SQL))
+    executor = _SequenceExecutor(_execution())
+
+    result = _run(
+        llm,
+        executor,
+        config=_cost_gate_config(repair=False),
+        store=store,
+        cost_check=hook,
+    )
+
+    assert result.status is PipelineStatus.ANSWERED
+    assert result.terminal_state is RunState.DONE_WITH_WARNINGS
+    assert result.warnings == (warning,)
+    assert result.attempts[0].failure_class is None
+    assert result.attempts[0].explain_summary == _explain_summary().to_dict()
+    assert [event.to_state for event in result.events] == [
+        RunState.RECEIVED,
+        RunState.TRIAGE,
+        RunState.CONTEXT_BUILD,
+        RunState.GENERATE,
+        RunState.VALIDATE,
+        RunState.COST_CHECK,
+        RunState.EXECUTE,
+        RunState.PRESENT,
+        RunState.DONE_WITH_WARNINGS,
+    ]
+    assert store.outcomes[0].terminal_state is RunState.DONE_WITH_WARNINGS
+    assert warning in store.outcomes[0].warnings
+    assert store.outcomes[0].explain_summary == _explain_summary().to_dict()

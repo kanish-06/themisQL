@@ -68,6 +68,28 @@ def test_attempt_record_keeps_future_token_columns_nullable() -> None:
     assert attempt.completion_tokens == 20
 
 
+def test_explain_summary_fields_are_optional_and_preserved() -> None:
+    summary = {"plan_digest": "d" * 64, "root_total_cost": 12.5}
+    attempt = AttemptRecord(
+        request_id="r",
+        attempt_number=1,
+        prompt_hash="p",
+        raw_sql="SELECT 1",
+        explain_summary=summary,
+    )
+    outcome = AuditOutcomeRecord(
+        request_id="r",
+        terminal_state=RunState.DONE,
+        status="answered",
+        explain_summary=summary,
+    )
+
+    assert attempt.explain_summary == summary
+    assert outcome.explain_summary == summary
+    assert _attempt("r").explain_summary is None
+    assert _outcome("r").explain_summary is None
+
+
 def test_replay_without_validated_sql_is_inspectable_but_not_replayable() -> None:
     request = _request()
     record = AuditRecord(

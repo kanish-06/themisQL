@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
 
+from themis_core.cost.plan import ExplainSummary
+from themis_core.cost.rules import CostVerdict as CostVerdict
 from themis_core.executor import ExecutionResult
-from themis_core.guardrails import GuardrailReport
+from themis_core.guardrails import GuardrailReport, ValidatedSQL
 from themis_core.index import PruneConfig, render_pruned_ddl_for_pipeline
 from themis_core.schema import (
     SchemaSnapshot,
@@ -242,14 +244,6 @@ class GlossaryAwareContextBuilder:
         return "\n".join(parts)
 
 
-class CostVerdict(StrEnum):
-    """Cost-gate verdict; M3 only emits ``GREEN``."""
-
-    GREEN = "green"
-    AMBER = "amber"
-    RED = "red"
-
-
 @dataclass(frozen=True, slots=True)
 class CostAssessment:
     """Structured result of the cost-check hook."""
@@ -258,28 +252,31 @@ class CostAssessment:
     reason: str = ""
     plan_digest: str | None = None
     estimated_rows: int | None = None
+    warnings: tuple[str, ...] = ()
+    hints: tuple[str, ...] = ()
+    explain_summary: ExplainSummary | None = None
     payload: dict[str, Any] = field(default_factory=dict)
 
 
 class CostCheckHook(Protocol):
-    """Callable stage interface for the future EXPLAIN-based cost gate."""
+    """Callable stage interface for the EXPLAIN-based cost gate."""
 
     def __call__(
         self,
         question: str,
-        validated_sql: str,
+        validated: ValidatedSQL,
         snapshot: SchemaSnapshot,
         attempt_number: int,
     ) -> CostAssessment: ...
 
 
 class PassThroughCostCheck:
-    """M3/C0 cost hook: never inspects the database and always returns green."""
+    """C0/C1/C2 cost hook: never inspects the database and always returns green."""
 
     def __call__(
         self,
         question: str,
-        validated_sql: str,
+        validated: ValidatedSQL,
         snapshot: SchemaSnapshot,
         attempt_number: int,
     ) -> CostAssessment:

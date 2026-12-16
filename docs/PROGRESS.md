@@ -4,7 +4,7 @@ _Updated 2026-12-16. Fresh-session handoff: no chat history is needed._
 
 ## 1. Status
 
-**M0, M1, M2, M3 and M4 implementation is complete locally (partly uncommitted); M5 Steps 1–5 are delivered locally and verified (uncommitted).** M5 completes the versioned semantic catalogs, glossary-aware C2 prompt context, AST conformance checking/repair and the offline semantic linter. **M6 (Cost & Latency Gate) is the next milestone.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
+**M0, M1, M2, M3 and M4 implementation is complete locally (partly uncommitted); M5 Steps 1–5 are delivered locally and verified (uncommitted).** M5 completes the versioned semantic catalogs, glossary-aware C2 prompt context, AST conformance checking/repair and the offline semantic linter. **M6 (Cost & Latency Gate) Steps 1–3 are delivered locally (uncommitted):** the `EXPLAIN (FORMAT JSON)` plan parser, read-only explainer, cost rules/thresholds, `CostGateStage`, `C3_CONFIG`, orchestrator cost-gate wiring and `003_cost_summary.sql` audit persistence are complete. **M6 Steps 4–6 (C3 eval CLI, integration tests, final docs/quality gate) are next.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
 
 ### M1 Part A delivered (committed as `3219a83`)
 
@@ -297,12 +297,34 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
   - Integration suite: **49 tests collected/deselected**. The latest local environment could not start Docker (`/var/run/docker.sock` unavailable); a Docker-host run reported **48/49 passed** with the C2 repair test failing on `InvalidTransitionError: invalid transition: validate -> validate`. That duplicate `VALIDATE` transition is now fixed and covered by the new non-Docker orchestrator unit test; rerun `uv run pytest -m integration -q` on a Docker host to confirm 49/49.
   - `uv.lock` unchanged; no third-party dependency was added for M5.
 
+---
+
+### M6 Cost & Latency Gate Steps 1–3 (delivered locally, uncommitted; stop for review)
+
+- **Step 1 — plan parser (`core/src/themis_core/cost/plan.py`, `cost/__init__.py`):**
+  - Added `ExplainSummary` plus `SeqScanFinding`, `NestedLoopFinding`, `SortHashFinding` and recursive `parse_explain_json` (accepts psycopg-decoded JSON lists, raw JSON text and single-row wrappers).
+  - Extracts root `Total Cost`/`Plan Rows`, max `Plan Rows`, max scan rows, sequential scans (relation, rows, cost, filter presence), nested loops (outer/inner rows, join filter, inner-subtree predicate, row product), Cartesian joins, all `Sort`/`Hash` nodes with cost/rows, node count and deterministic SHA-256 plan digest. `to_dict()` is JSON-serializable for audit persistence.
+  - **Cartesian-join rule:** a `Nested Loop` is flagged only when it has no `Join Filter`, its inner subtree has no `Index Cond` / `Recheck Cond` / `Filter` predicate, and `outer_rows * inner_rows > 10_000` (strict). Indexed joins with a parameterized inner `Index Cond` are explicitly covered by a unit test and are **not** flagged.
+- **Step 2 — read-only explainer, rules and gate stage (`cost/explain.py`, `cost/rules.py`, `cost/gate.py`):**
+  - `explain_validated_readonly` accepts only guardrail-minted `ValidatedSQL` (raw strings raise `TypeError`), executes exactly `BEGIN READ ONLY`, `SET LOCAL statement_timeout = '<timeout>'`, and `EXPLAIN (FORMAT JSON) <validated.sql>` (never `ANALYZE`), reads the plan, and unconditionally rolls back/closes in `finally`. Database failures become sanitized `ExplainError`.
+  - `CostThresholds` exposes `max_total_cost` (default `1_000_000`), `max_estimated_rows` (default `100_000`), `max_seq_scan_rows` (default `10_000`), `yellow_cost_ratio` (`0.5`) and `expensive_node_cost` (`1_000`), all validated. `classify_plan` returns a deterministic Green/Yellow/Red verdict with structured warnings (`cost_yellow_*` / `cost_warning_*`) and optimization hints. `CostVerdict.AMBER` remains an alias of `YELLOW`.
+  - `CostGateStage` implements the stage hook, stores the explain summary/digest/estimated rows, and degrades EXPLAIN failures to a Yellow `cost_explain_unavailable` warning so the executor timeout stays the backstop.
+- **Step 3 — orchestrator, config and audit persistence:**
+  - `orchestration/stages.py`: cost hook now receives `ValidatedSQL`; `CostAssessment` carries `warnings`, `hints` and `explain_summary` (verdict enum re-exported from `cost.rules`).
+  - `orchestration/orchestrator.py`: when `config.cost_gate` is enabled and no hook is injected, the orchestrator constructs `CostGateStage` with the loaded statement timeout. Every validated attempt enters `COST_CHECK` exactly once. Green/Yellow proceed to `EXECUTE`; Yellow warnings flow through presentation into `warnings` and terminal `DONE_WITH_WARNINGS`. Red creates `FailureClass.COST_RED` with deterministic hints; with `config.repair` and budget remaining it routes back to `GENERATE` with a repair prompt, otherwise it terminates in `REJECTED_COST` (`error_code="cost_red"`) with diagnostics and the `ExplainSummary`.
+  - `config.py`: `cost_gate=True` is supported; added `PipelineConfig.c3()` / `C3_CONFIG` = pruned schema + glossary + bounded repair + cost gate. C0/C0_REPAIR/C1/C2 keep the cost gate off. This C3 composition is the confirmed project deviation from the plan's ablation table (where the cost gate was C4).
+  - Audit persistence: `AttemptRecord` and `AuditOutcomeRecord` carry optional `explain_summary` dicts, `PostgresAuditStore` inserts/reads them as JSONB, `PipelineResult` exposes `explain_summary`, and new idempotent migration `infra/app-db/migrations/003_cost_summary.sql` adds `explain_summary jsonb` to `audit.attempts` and `audit.outcomes` and records version `003_cost_summary` in `public.schema_migrations` (matching 001/002 conventions; API startup migrator picks it up automatically).
+  - Tests added/updated: `core/tests/test_cost_plan.py` (16 tests), `core/tests/test_cost_rules.py`, `core/tests/test_cost_explain.py`, `core/tests/test_cost_gate.py`, plus cost-gate orchestrator tests (Red repair with hints and single `COST_CHECK` per attempt, Red without repair → `REJECTED_COST`, Red with exhausted budget → `REJECTED_COST`, Yellow → `DONE_WITH_WARNINGS`) and audit-record summary preservation.
+- **Checks that passed locally (M6 Steps 1–3):**
+  - `uv run pytest core/tests/test_cost_plan.py core/tests/test_cost_explain.py core/tests/test_cost_rules.py core/tests/test_cost_gate.py core/tests/test_config.py core/tests/test_stages.py core/tests/test_orchestrator.py core/tests/test_audit_store.py -q` — **86 passed**.
+  - `uv run pytest -m "not integration" -q` — **695 passed, 49 deselected**.
+  - `uv run ruff format --check .` — **145 files already formatted**.
+  - `uv run ruff check .` — **All checks passed**.
+  - `uv run mypy` — **no issues in 132 source files**.
+  - `uv.lock` unchanged; no third-party dependency added.
+
 ## 5. Next steps
 
-1. **Review and commit checkpoint for M5 Steps 1–5:** inspect all files listed above; rerun the non-integration checks and run `uv run pytest -m integration -q` on a host with Docker. Confirm `docs/PROGRESS.md`, `README.md`, `core/README.md`, `eval/README.md` and `semantic/README.md`.
-2. **M6 — Cost & Latency Gate (next milestone):**
-   - Add a deterministic cost inspector for PostgreSQL `EXPLAIN (FORMAT JSON, ...)` plans: parse plan JSON, extract estimated cost/rows, node types, sequential scans, joins/fan-out indicators and latency-budget inputs.
-   - Implement plan rules with explicit amber/red thresholds and a `cost_gate` stage hook replacing the current pass-through in the orchestrator; classify over-budget plans with a structured failure (`REJECTED_COST` / repair path as specified by the plan) and keep the gate disabled by default for C0/C1/C2.
-   - Add a calibration script/artifact using the seeded `analytics` queries (gold + eval cases) to tune thresholds; document the calibration recipe and version the rule parameters.
-   - Add unit tests for plan parsing/rule boundaries plus integration tests against the real seeded DB; add `C3`/cost-gate config only when the contract is fixed.
-3. **M7:** Dual-pane UX (answer pane, inspector tabs, chart chooser, grounding check, feedback/flagging, history) and presenter grounding on glossary bindings/cost metadata.
+1. **Review and commit checkpoint for M6 Steps 1–3:** inspect the cost package, orchestrator/config changes, `003_cost_summary.sql`, tests and this section; rerun the targeted and full non-integration checks above.
+2. **M6 Steps 4–6 (remaining before M6 review):** `themis-eval --config c3` and C3 labels; integration tests against real `target_db` + `app_db` for read-only EXPLAIN, `REJECTED_COST`/repair and audit persistence; final `README.md` / `core/README.md` / `eval/README.md` updates and the full quality gate.
+3. **M7 (after M6):** Dual-pane UX (answer pane, inspector tabs, chart chooser, grounding check, feedback/flagging, history) and presenter grounding on glossary bindings/cost metadata.

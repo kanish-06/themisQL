@@ -31,6 +31,7 @@ from themis_llm import (
 )
 
 from themis_core.config import C0_CONFIG, PipelineConfig, SchemaMode
+from themis_core.cost.gate import CostGateStage
 from themis_core.executor import (
     DEFAULT_MAX_ROWS,
     ExecutionError,
@@ -61,6 +62,7 @@ from themis_core.orchestration.repair import (
 )
 from themis_core.orchestration.stages import (
     ContextBuilder,
+    CostAssessment,
     CostCheckHook,
     CostVerdict,
     FullDdlContextBuilder,
@@ -151,7 +153,12 @@ def run_orchestrated(
             target_database_url,
             snapshot=schema_snapshot,
         )
-    cost_hook = cost_check or PassThroughCostCheck()
+    if cost_check is not None:
+        cost_hook = cost_check
+    elif config.cost_gate:
+        cost_hook = CostGateStage(target_database_url, statement_timeout=timeout)
+    else:
+        cost_hook = PassThroughCostCheck()
     presenter_hook = presenter or PassThroughPresenter()
     model = str(getattr(llm_client, "model", "unknown"))
     base_url_host = str(getattr(llm_client, "base_url_host", "unknown"))
@@ -679,16 +686,28 @@ def run_orchestrated(
         machine.transition(
             RunState.COST_CHECK,
             attempt_number=attempt_number,
-            detail="cost check pass-through",
+            detail=(
+                "checking query plan cost with read-only EXPLAIN"
+                if config.cost_gate
+                else "cost check pass-through"
+            ),
         )
         assessment = cost_hook(
             question,
-            validated.sql,
+            validated,
             context.snapshot,
             attempt_number,
         )
+        explain_summary_payload = _explain_summary_dict(assessment)
+        cost_warnings = (
+            list(assessment.warnings) if assessment.verdict is CostVerdict.YELLOW else []
+        )
         if assessment.verdict is CostVerdict.RED:
-            failure = failure_for_class(FailureClass.COST_RED, assessment.reason)
+            failure = failure_for_class(
+                FailureClass.COST_RED,
+                _cost_diagnostic(assessment),
+                error_code="cost_red",
+            )
             last_failure = failure
             attempt = AttemptRecord(
                 request_id=resolved_request_id,
@@ -702,6 +721,7 @@ def run_orchestrated(
                 latency_ms=(time.perf_counter() - attempt_started) * 1000.0,
                 sql_fingerprint=sql_fingerprint,
                 llm_latency_ms=llm_latency_ms,
+                explain_summary=explain_summary_payload,
             )
             attempts.append(attempt)
             audit.record_attempt(attempt)
@@ -722,7 +742,12 @@ def run_orchestrated(
                 RunState.REJECTED_COST,
                 attempt_number=attempt_number,
                 detail=failure.sanitized_error,
-                payload={"failure_class": failure.class_name},
+                payload={
+                    "failure_class": failure.class_name,
+                    "error_code": failure.error_code,
+                    "repair_reason": decision.reason.value,
+                    "plan_digest": assessment.plan_digest,
+                },
             )
             return _finish(
                 question=question,
@@ -747,9 +772,10 @@ def run_orchestrated(
                 validated=validated,
                 guardrail_report=validated.report,
                 error=failure.sanitized_error,
-                error_code=None,
+                error_code=failure.error_code,
                 warnings=(),
                 drift_warnings=(),
+                explain_summary=explain_summary_payload,
             )
 
         machine.transition(
@@ -787,6 +813,7 @@ def run_orchestrated(
                 sql_fingerprint=sql_fingerprint,
                 llm_latency_ms=llm_latency_ms,
                 execution_latency_ms=execution_latency_ms,
+                explain_summary=explain_summary_payload,
             )
             attempts.append(attempt)
             audit.record_attempt(attempt)
@@ -844,6 +871,7 @@ def run_orchestrated(
                 error_code=failure.error_code,
                 warnings=(),
                 drift_warnings=(),
+                explain_summary=explain_summary_payload,
             )
 
         execution_latency_total += execution.elapsed_ms
@@ -856,7 +884,7 @@ def run_orchestrated(
             execution_presentation_input(
                 question=question,
                 execution=execution,
-                warnings=(),
+                warnings=tuple(cost_warnings),
                 guardrail_report=validated.report,
             )
         )
@@ -876,6 +904,7 @@ def run_orchestrated(
             sql_fingerprint=sql_fingerprint,
             llm_latency_ms=llm_latency_ms,
             execution_latency_ms=execution.elapsed_ms,
+            explain_summary=explain_summary_payload,
         )
         attempts.append(attempt)
         audit.record_attempt(attempt)
@@ -911,6 +940,7 @@ def run_orchestrated(
             error_code=None,
             warnings=tuple(warnings),
             drift_warnings=tuple(drift_warnings),
+            explain_summary=explain_summary_payload,
         )
 
 
@@ -1021,6 +1051,7 @@ def _finish(
     error_code: str | None,
     warnings: tuple[str, ...],
     drift_warnings: tuple[str, ...] = (),
+    explain_summary: dict[str, Any] | None = None,
 ) -> PipelineResult:
     total_latency_ms = (time.perf_counter() - started) * 1000.0
     security_event = any(event.security_event for event in machine.events)
@@ -1041,6 +1072,7 @@ def _finish(
             row_count=execution.row_count if execution is not None else 0,
             truncated=execution.truncated if execution is not None else False,
             columns=execution.columns if execution is not None else (),
+            explain_summary=explain_summary,
             completed_at=utcnow(),
         )
     )
@@ -1079,7 +1111,25 @@ def _finish(
         attempts=attempts,
         events=machine.events,
         warnings=warnings,
+        explain_summary=explain_summary,
     )
+
+
+def _cost_diagnostic(assessment: CostAssessment) -> str:
+    reason = assessment.reason.strip() or "query plan exceeds the configured cost thresholds"
+    hints = [hint for hint in assessment.hints if hint]
+    if hints and "Hints:" not in reason:
+        reason = f"{reason} | Hints: {' '.join(hints)}"
+    return reason
+
+
+def _explain_summary_dict(assessment: CostAssessment) -> dict[str, Any] | None:
+    if assessment.explain_summary is not None:
+        return assessment.explain_summary.to_dict()
+    payload_summary = assessment.payload.get("explain_summary")
+    if isinstance(payload_summary, dict):
+        return payload_summary
+    return None
 
 
 def _hash_prompt(system_prompt: str, user_prompt: str) -> str:

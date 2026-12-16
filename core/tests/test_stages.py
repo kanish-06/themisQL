@@ -1,4 +1,5 @@
 from themis_core.executor import ExecutionResult
+from themis_core.guardrails import validate_sql
 from themis_core.orchestration import (
     ContextBuildResult,
     CostVerdict,
@@ -44,7 +45,10 @@ def test_full_ddl_context_builder_renders_and_fingerprints_snapshot() -> None:
 
 
 def test_cost_check_pass_through_is_green() -> None:
-    assessment = PassThroughCostCheck()("q", "SELECT 1 LIMIT 200", _snapshot(), 1)
+    snapshot = _snapshot()
+    validated = validate_sql("SELECT product_id FROM analytics.products", snapshot, max_rows=200)
+
+    assessment = PassThroughCostCheck()("q", validated, snapshot, 1)
 
     assert assessment.verdict is CostVerdict.GREEN
     assert "pass-through" in assessment.reason

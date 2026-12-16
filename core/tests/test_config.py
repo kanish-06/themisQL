@@ -6,8 +6,8 @@ from themis_core.config import (
     C0_REPAIR_CONFIG,
     C1_CONFIG,
     C2_CONFIG,
+    C3_CONFIG,
     PipelineConfig,
-    PipelineConfigNotImplementedError,
     SchemaMode,
 )
 
@@ -26,19 +26,6 @@ def test_config_is_frozen() -> None:
     config = PipelineConfig.c0()
     with pytest.raises(FrozenInstanceError):
         config.glossary = True  # type: ignore[misc]
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"cost_gate": True},
-        {"repair": True, "cost_gate": True},
-        {"schema_mode": SchemaMode.PRUNED, "cost_gate": True},
-    ],
-)
-def test_non_c0_settings_raise_not_implemented(kwargs: dict[str, object]) -> None:
-    with pytest.raises(PipelineConfigNotImplementedError):
-        PipelineConfig(**kwargs)  # type: ignore[arg-type]
 
 
 def test_m3_repair_preset_is_supported() -> None:
@@ -89,7 +76,25 @@ def test_glossary_now_supported_in_c2() -> None:
     assert config == C2_CONFIG
 
 
-def test_cost_gate_still_raises_not_implemented() -> None:
-    """Cost gate (M6) still raises."""
-    with pytest.raises(PipelineConfigNotImplementedError, match="cost_gate"):
-        PipelineConfig(schema_mode=SchemaMode.PRUNED, cost_gate=True)
+def test_cost_gate_is_supported_in_m6() -> None:
+    """M6 enables the EXPLAIN cost gate for C3."""
+    config = PipelineConfig(
+        schema_mode=SchemaMode.PRUNED, glossary=True, repair=True, cost_gate=True
+    )
+    assert config.cost_gate is True
+
+
+def test_c3_preset_values() -> None:
+    config = PipelineConfig.c3()
+    assert config.schema_mode is SchemaMode.PRUNED
+    assert config.glossary is True
+    assert config.repair is True
+    assert config.cost_gate is True
+    assert config == C3_CONFIG
+
+
+def test_c0_c1_c2_keep_cost_gate_disabled() -> None:
+    assert C0_CONFIG.cost_gate is False
+    assert C0_REPAIR_CONFIG.cost_gate is False
+    assert C1_CONFIG.cost_gate is False
+    assert C2_CONFIG.cost_gate is False

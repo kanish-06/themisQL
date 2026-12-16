@@ -96,6 +96,7 @@ class PipelineResult:
     attempts: tuple[AttemptRecord, ...] = ()
     events: tuple[TransitionEvent, ...] = ()
     warnings: tuple[str, ...] = ()
+    explain_summary: dict[str, Any] | None = None
 
 
 C0Runner = Callable[..., PipelineResult]
