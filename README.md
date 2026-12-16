@@ -1,89 +1,230 @@
 # themisQL
 
-themisQL answers plain-English questions over a database and shows the exact SQL,
-metric definitions and execution metadata behind every answer. The model is
-treated as an untrusted SQL generator; the surrounding validation, database
-sandbox and evaluation are deterministic engineering.
+**themisQL** is a governed Text-to-SQL analytics engine that answers plain-English business questions over a PostgreSQL warehouse while exposing the exact SQL, semantic metric bindings, `EXPLAIN` cost diagnostics, and audit provenance behind every result.
 
-This repository has completed **M0 (Foundations)**, **M1 (walking skeleton
-plus eval v0)**, **M2 (Guardrails and Sandbox)**, **M3 (State Machine,
-Bounded Repair Loop, and Audit Store)**, **M4 (Schema Index and Pruning)**,
-**M5 (Metric Glossary and Conformance)**, **M6 (Cost & Latency Gate)**, and
-**M7 (Presenter Grounding, Web Frontend & Final Evaluation)**: a bootable local
-stack, a populated and documented target database, a hardened read-only role,
-the unified M3 orchestration pipeline with bounded repair and audit persistence,
-SSE streaming endpoints (`POST /ask/stream`, `GET /ask/{id}/events`), audit
-inspection (`GET /audit/{id}`, `POST /audit/{id}/replay`), schema index with
-hybrid BM25+vector retrieval and FK-graph pruning, schema drift detection, C1
-eval with `recall@k`, a recorded C1 baseline, versioned semantic catalogs (7
-metrics, 6 dimensions, 10 tables, 10 examples), C2 glossary-aware context + AST
-conformance/repair, an offline CI semantic linter, the M6 read-only `EXPLAIN
-(FORMAT JSON)` cost gate with Green/Yellow/Red rules, `C3` (pruned + glossary +
-bounded repair + cost gate), `explain_summary` JSONB audit persistence, and
-real-PostgreSQL cost-gate integration tests. **M7** adds deterministic grounded
-summaries with programmatic numeric/entity verification, typed full-provenance
-responses for `POST /ask`, `/ask/stream`, `GET /ask/{id}`, SSE and
-`POST /ask/{id}/replay`, `config: "c0"|"c1"|"c2"|"c3"` selection, CORS for
-`http://localhost:3000`, and a working Next.js + TypeScript + Tailwind frontend
-with live pipeline timeline, provenance drawer, and replay button. The pure AST
-guardrail engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor,
-a **216-case** labeled benign/adversarial corpus, Hypothesis property fuzzing,
-and end-to-end PostgreSQL 16 sandbox tests are all wired.
+Most "Ask Your Database" prototypes dump an entire raw schema into an LLM, tack `"only generate SELECT queries"` onto the system prompt, and pray the model obeys—a fragile "pray-to-prompt" posture that collapses under a single prompt injection or edge-case hallucination, exposing production databases to destructive writes, PII leaks, silent metric bugs (such as counting cancelled or test orders in revenue), expensive Cartesian scans, and unverified narrative summaries. **themisQL rejects prompt-level trust and treats the LLM strictly as an untrusted SQL generator** wrapped in deterministic systems engineering: dual-parser AST validation (`sqlglot` + `pglast`), database-enforced `ask_readonly` privilege isolation, hybrid schema pruning, versioned metric conformance, non-`ANALYZE` query-plan cost gating, bounded self-repair, append-only audit persistence, and programmatic result grounding.
 
-Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
-Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
+* **Architecture & Milestone Plan:** [`themis-ql-plan.md`](themis-ql-plan.md)
+* **Dataset Traps & Warehouse Semantics:** [`seed/data_card.md`](seed/data_card.md)
+* **Milestone-by-Milestone Execution Log:** [`docs/PROGRESS.md`](docs/PROGRESS.md)
 
-## Quickstart
+---
 
-Prerequisites: Docker Engine with Compose v2, `uv`, and Python 3.12 (uv can
-provide it). The Compose stack uses local-only default passwords so it starts
-without a `.env`; to override them, copy `.env.example` to `.env` and edit it.
+## How to Run `themisQL` (Step-by-Step)
+
+### Prerequisites
+Make sure these are installed before starting:
+* **Docker Engine & Docker Compose v2** (Docker Desktop with WSL2 integration on Windows, or native Docker on Linux/macOS)
+* **Python 3.12+ & [`uv`](https://docs.astral.sh/uv/)** (`uv` can provision Python 3.12 automatically)
+* **Node.js 20+ & `npm`** (for the Next.js 16 frontend)
+* **An LLM API Key** (OpenAI-compatible endpoint; configured by default for Google Gemini via Google AI Studio)
+
+---
+
+### Step 1: Clone the Repo & Configure `.env`
+Docker Compose includes local-only database passwords so containers boot even without a `.env` file, **but you must add your `LLM_API_KEY` in `.env` before asking questions** so the SQL generator can call the model:
 
 ```bash
-docker compose up --build
+git clone https://github.com/kanish-06/themisQL themisQL
+cd themisQL
+
+cp -n .env.example .env
 ```
 
-What happens:
+Open `.env` and set your API key (and adjust model/base URL if needed):
+```dotenv
+LLM_API_KEY=your_gemini_or_openai_compatible_api_key
+```
 
-1. `target-db` (`postgres:16.16-bookworm`) initializes `themis_target`, creates
-   the `ask_readonly` login role, and creates the `warehouse` and `analytics`
-   schemas.
-2. `app-db` (`pgvector/pgvector:0.8.7-pg16-bookworm`) initializes `themis_app`,
-   enables the `vector` extension and applies the idempotent migrations
-   `001_audit.sql` (append-only `audit` schema), `002_schema_index.sql`
-   (schema-index tables), `003_cost_summary.sql` (`explain_summary jsonb` on
-   `audit.attempts` and `audit.outcomes`) and `004_answer_payload.sql`
-   (`answer_payload jsonb` written on the single append-only outcome insert).
-3. `seed` waits for `target-db` to be healthy, generates the deterministic
-   `small` preset (50,000 orders), loads it, recreates the `analytics` views,
-   applies grants and runs `ANALYZE`, then exits successfully.
-4. `api` starts after the seed job completes and both databases are healthy.
-   Its healthcheck calls `/readyz`, which pings both databases.
+---
 
-Verify from another terminal:
+### Step 2: Start PostgreSQL, Seed the Warehouse & Boot the API
+Start the entire backend infrastructure with a single Docker Compose command:
+
+```bash
+docker compose up --build -d
+```
+
+What happens automatically during boot:
+1. **`target-db`** (`postgres:16.16-bookworm`, exposed on `127.0.0.1:5433`) initializes `themis_target`, creates the restricted `ask_readonly` login role, and creates the `warehouse` and `analytics` schemas.
+2. **`app-db`** (`pgvector/pgvector:0.8.7-pg16-bookworm`, exposed on `127.0.0.1:5434`) initializes `themis_app`, enables `pgvector`, and runs idempotent migrations `001_audit.sql` through `004_answer_payload.sql`.
+3. **`seed`** waits for `target-db` to become healthy, deterministically generates 50,000 raw orders (`small` preset), populates all tables, recreates `analytics` views, applies grants, runs `ANALYZE`, and exits with code `0`.
+4. **`api`** (exposed on `127.0.0.1:8000`) starts after seeding completes and passes `/readyz` across both databases.
+
+Verify that every service is healthy and the warehouse is populated:
 
 ```bash
 docker compose ps
-docker compose logs seed
-curl http://127.0.0.1:8000/readyz
+curl -sf http://127.0.0.1:8000/readyz
 docker compose exec target-db psql -U ask_readonly -d themis_target \
-  -c "select count(*) from analytics.orders"
+  -c "SELECT count(*) FROM analytics.orders;"
+```
+*(Expected output: `themisql-api-1`, `themisql-target-db-1`, and `themisql-app-db-1` show `Up (healthy)`, `/readyz` returns `{"status":"ready"}`, and the order count returns `45964`.)*
+
+---
+
+### Step 3: Build the Offline Schema Index Snapshot (Required for `C1`–`C3`)
+Preset `C0` introspects the database directly, whereas **`C1`, `C2`, and `C3`** use hybrid lexical (`BM25`) + vector (`pgvector`) pruning from a snapshot stored in `app_db`. Run the indexer once after booting the databases:
+
+```bash
+set -a; [ -f .env ] && . ./.env; set +a
+export TARGET_READONLY_DATABASE_URL="postgresql://ask_readonly:${ASK_READONLY_PASSWORD:-themis_readonly}@127.0.0.1:${TARGET_DB_PORT:-5433}/themis_target"
+export APP_DATABASE_URL="postgresql://themis_app:${APP_DB_PASSWORD:-themis_app}@127.0.0.1:${APP_DB_PORT:-5434}/themis_app"
+
+uv sync --all-packages
+uv run python -c "
+import os
+from themis_core.schema_index.indexer import build_index
+snap = build_index(
+    target_dsn=os.environ['TARGET_READONLY_DATABASE_URL'],
+    app_dsn=os.environ['APP_DATABASE_URL'],
+)
+print('Indexed snapshot:', snap.snapshot_id)
+"
 ```
 
-The last query should return `45964`. `docker compose down` stops the stack;
-`docker compose down -v` removes the volumes so the target database bootstrap
-runs again on the next `up`. The one-shot `seed` service re-seeds on each `up`.
+---
 
-Localhost ports (override in `.env`): API `8000`, target DB `5433`, app DB `5434`.
+### Step 4: Install & Start Web UI
+In your terminal, install frontend dependencies and launch the Next.js 16 App Router dev server:
 
-## M1 C0 baseline
+```bash
+npm --prefix apps/web install
+npm --prefix apps/web run dev
+```
 
-All 12 dev benchmark cases are gold-validated. With `gemini-3.1-flash-lite` and
-the response cache enabled, C0 scored **10/12 strict (83.3%)**, **10/12 lenient
-(83.3%)** with a **100% valid-SQL rate**; the two misses add `is_test = false`
-when the question did not ask for a test-account filter. Full results and
-caveats are in [`eval/reports/c0_baseline.md`](eval/reports/c0_baseline.md) and
-[`docs/PROGRESS.md`](docs/PROGRESS.md).
+Open **`http://localhost:3000`** in your browser:
+1. Pick a pipeline preset (**`C0`** Baseline, **`C1`** Pruned, **`C2`** Glossary, or **`C3`** Full Gate).
+2. Click any example chip (e.g., *"Net revenue by month"*) or type your own analytics question and click **Ask themisQL**.
+3. Watch the live SSE pipeline timeline advance (`received` -> `triage` -> `context_build` -> `generate` -> `validate` -> `cost_check` -> `execute` -> `present` -> `done`), inspect the grounded summary and sortable results table, or open the **Governance & Provenance Drawer** to test **Replay Without LLM**.
+
+---
+
+### Optional: Run the FastAPI Backend Locally Without Docker (`--reload`)
+If you are actively editing Python code under `apps/api/` or `core/` and want hot-reload instead of rebuilding the Docker `api` image:
+
+```bash
+# Keep target-db and app-db running in Docker, but stop the Docker api container
+docker compose stop api
+
+set -a; [ -f .env ] && . ./.env; set +a
+export TARGET_READONLY_DATABASE_URL="postgresql://ask_readonly:${ASK_READONLY_PASSWORD:-themis_readonly}@127.0.0.1:${TARGET_DB_PORT:-5433}/themis_target"
+export APP_DATABASE_URL="postgresql://themis_app:${APP_DB_PASSWORD:-themis_app}@127.0.0.1:${APP_DB_PORT:-5434}/themis_app"
+
+uv run uvicorn themis_api.main:app --reload --port 8000
+```
+
+---
+
+### Stopping & Resetting the Stack
+* **Stop all containers (keep database data & audit history):**
+  ```bash
+  docker compose down
+  ```
+* **Full wipe & re-seed from scratch (removes Docker volumes):**
+  ```bash
+  docker compose down -v
+  ```
+
+---
+
+## How the Pipeline Works (End-to-End Architecture)
+
+Every question submitted to `themisQL` moves through an explicit finite-state machine (`RunState`) with bounded retries and append-only audit logging at every transition:
+
+```text
+User Question (C0 | C1 | C2 | C3)
+  │
+  ▼
+[1. TRIAGE & CONTEXT_BUILD]
+  ├─ C0: Full analytics schema introspection
+  ├─ C1: Hybrid BM25 + pgvector schema pruning + FK-graph bridge expansion
+  └─ C2/C3: + Versioned YAML semantic glossary injection & ambiguity detection
+  │
+  ▼
+[2. GENERATE] ──► Untrusted LLM (OpenAI-compatible Gemini adapter + response cache)
+  │
+  ▼
+[3. VALIDATE] ──► Dual-Parser AST Guardrails (sqlglot + pglast)
+  ├─ Rejects DDL/DML, SET, stacked statements, writable CTEs, catalog probes, PII & forbidden functions
+  ├─ Enforces metric/filter conformance (C2/C3) & rewrites outermost LIMIT
+  └─ Mints unforgeable ValidatedSQL wrapper (or routes to bounded REPAIR loop, max 3 attempts)
+  │
+  ▼
+[4. COST_CHECK] (C3) ──► Read-only EXPLAIN (FORMAT JSON) (never ANALYZE)
+  ├─ Green: proceeds directly to execution
+  ├─ Yellow: proceeds and attaches structured warnings (DONE_WITH_WARNINGS)
+  └─ Red: routes to COST_RED repair or terminates with REJECTED_COST
+  │
+  ▼
+[5. EXECUTE] ──► Hardened Executor (ask_readonly role, BEGIN READ ONLY, statement_timeout, ROLLBACK)
+  │
+  ▼
+[6. PRESENT] ──► Deterministic formatter + LLM summary verified against returned cells
+  ├─ Programmatic numeric/entity check drops ungrounded summaries (summary_grounding_failed)
+  └─ Persists terminal outcome & answer_payload JSONB to append-only audit store
+```
+
+### Pipeline Configurations (`C0`–`C3`)
+* **`C0` (`Baseline`):** Introspects the full `analytics` schema and runs single-shot SQL generation with AST guardrails and read-only execution, without schema pruning, semantic glossary rules, repair loops, or cost gating.
+* **`C1` (`Pruned`):** Replaces full-schema prompting with hybrid lexical (`BM25`) + dense vector (`pgvector`) retrieval and foreign-key bridge expansion to pass only relevant tables and columns to the LLM.
+* **`C2` (`Glossary`):** Adds versioned YAML semantic catalog bindings (`semantic/glossary.yaml`, `tables.yaml`, `examples.yaml`), ambiguity clarification (`NEEDS_CLARIFICATION`), automatic default exclusions (e.g., `is_test = false`), and AST conformance checks.
+* **`C3` (`Full Gate`):** Enables the complete production pipeline—pruned schema, semantic glossary conformance, bounded 3-attempt self-repair (`SYNTAX`, `MISSING_COLUMN`, `POLICY_SCOPE`, `COST_RED`), and the pre-execution `EXPLAIN (FORMAT JSON)` cost gate.
+
+---
+
+## Project Status (`M0`–`M9`)
+
+| Milestone | Scope & Deliverables | Status |
+| :--- | :--- | :--- |
+| **M0 — Foundations** | Docker Compose stack (`target-db`, `app-db`, `seed`, `api`), deterministic 50K-order warehouse seeder, `analytics` view layer, and `ask_readonly` privilege setup | Complete |
+| **M1 — Walking Skeleton & Eval v0** | OpenAI-compatible Gemini client with deterministic response caching, `C0` pipeline, gold SQL validation, and recorded `C0` dev baseline | Complete |
+| **M2 — Guardrails & Sandbox** | Dual-parser AST engine (`sqlglot` + `pglast`), `ValidatedSQL`-only executor, AST `LIMIT` rewriting, 216-case labeled corpus, and Hypothesis property fuzzing | Complete |
+| **M3 — State Machine, Repair & Audit** | Explicit FSM orchestrator, bounded 3-attempt repair loop, SSE streaming, append-only PostgreSQL audit store (`SQLSTATE 55000` triggers), and zero-LLM replay | Complete |
+| **M4 — Schema Index & Pruning** | Hybrid BM25 + `pgvector` schema snapshot indexer, FK-graph bridge expansion, startup schema drift detection, and `C1` `recall@k` evaluation | Complete |
+| **M5 — Semantic Glossary & Conformance** | Versioned YAML catalogs (7 metrics, 6 dimensions, 10 tables, 10 examples), `C2` glossary prompt/AST conformance repair, and offline CI semantic linter | Complete |
+| **M6 — Cost & Latency Gate** | Read-only non-`ANALYZE` `EXPLAIN (FORMAT JSON)` planner inspection, Green/Yellow/Red thresholds, `C3` config, and `explain_summary` JSONB audit persistence | Complete |
+| **M7 — Grounded Presenter & Web UI** | Programmatic numeric/entity grounding verifier, unified typed API contracts, dark-first Next.js 16 App Router UI (`apps/web`), and E2E integration tests | Complete |
+| **M8 — Full Benchmark** | ~49 held-out evaluation cases, `C0`–`C4` ablation (3 runs each with confidence intervals), failure taxonomy, and published benchmark report | Pending |
+| **M9 — Polish** | Architecture diagram, `docs/THREAT_MODEL.md`, 10-minute stranger quickstart verification, demo walkthrough video, and deployment packaging | Pending |
+
+---
+
+## API Endpoints (`apps/api`)
+
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /healthz` / `GET /readyz` | Process liveness and dual-database (`target-db` + `app-db`) readiness probes |
+| `POST /ask` | Synchronous pipeline execution (`config: "c0"\|"c1"\|"c2"\|"c3"`) returning typed results, grounded summary, warnings, and full provenance |
+| `POST /ask/stream` | Server-Sent Events (SSE) stream emitting real-time `transition` frames followed by the final `result` payload |
+| `GET /ask/{id}` | Reconstructs a persisted answer snapshot (`answer_payload`) and audit trace by request ID |
+| `GET /ask/{id}/events` | Streams recorded FSM state transitions for an existing audit run |
+| `POST /ask/{id}/replay` | Re-executes the stored `ValidatedSQL` directly against `ask_readonly` with zero LLM calls and persists a linked replay audit record |
+
+---
+
+## Repository Layout
+
+```text
+apps/
+  api/      FastAPI service (/healthz, /readyz, /ask, /ask/stream, SSE, audit & replay)
+  web/      Dark-first Next.js 16 + TypeScript + Tailwind frontend (timeline, provenance, replay)
+core/       AST guardrails, hardened executor, schema introspector, M3 FSM/repair/audit,
+            M4 hybrid index/pruning, M5 semantic layer, M6 cost gate, M7 grounded presenter
+llm/        OpenAI-compatible LLMClient, structured system/user prompts, response cache
+semantic/   Versioned glossary.yaml, tables.yaml, and examples.yaml (M5)
+seed/       Deterministic Faker/NumPy generator, loader, views, data card, golden aggregates
+eval/       Gold-validated cases, result comparator, C0–C3 evaluation CLI, baseline reports
+infra/      Target/app database init SQL, role settings, and idempotent migrations (001–004)
+docs/       Milestone progress log (PROGRESS.md) and upcoming M8/M9 reports
+tests/      Real PostgreSQL 16 integration tests via testcontainers
+```
+
+---
+
+## M1 `C0` Baseline & Evaluation CLI
+
+All 12 dev benchmark cases are gold-validated. Running `C0` with `gemini-3.1-flash-lite` and response caching enabled achieved **10/12 strict (83.3%)** and **10/12 lenient (83.3%)** execution accuracy with a **100% valid-SQL rate**; both misses stem from the model proactively adding `is_test = false` when the prompt did not explicitly request filtering test accounts. Full breakdowns and caveats are documented in [`eval/reports/c0_baseline.md`](eval/reports/c0_baseline.md) and [`docs/PROGRESS.md`](docs/PROGRESS.md).
 
 ```bash
 set -a; . ./.env; set +a
@@ -93,121 +234,55 @@ uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
   --markdown eval/reports/c0_baseline.md --jsonl eval/reports/c0_baseline.jsonl
 ```
 
-## Repository layout
+---
 
-```text
-apps/api/   FastAPI app (/healthz, /readyz, /ask, SSE, audit/replay, typed contracts)
-apps/web/   Next.js frontend (M7 Steps 4–5; scaffold pending)
-core/       AST guardrails, hardened executor, schema introspection, C0 pipeline,
-            M3 orchestration/repair/audit, M4 index/pruning, M5 semantic layer,
-            M6 cost gate (plan parser, read-only explainer, rules, gate stage)
-llm/        OpenAI-compatible LLMClient, prompts, response cache
-semantic/   versioned glossary.yaml, tables.yaml, examples.yaml (M5)
-seed/       deterministic generator, loader, schema/views, data card, golden aggregates
-eval/       cases, comparator, gold validation, C0 baseline, reports
-infra/      target/app database init SQL and bootstrap scripts
-docs/       architecture, threat model, benchmark report
-tests/      integration tests (testcontainers)
-```
-
-## Development checks
+## Development & Verification Checks
 
 ```bash
 uv sync --all-packages
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy
-uv run python -m themis_core.semantic.linter     # offline catalog/lint check
+uv run python -m themis_core.semantic.linter     # offline semantic catalog & eval linter
 uv run pytest -m "not integration"
-uv run pytest -m integration      # requires a running Docker daemon
-uv run pre-commit install         # optional local hooks: hygiene, ruff, mypy
+uv run pytest -m integration                     # requires a running Docker daemon
+npm --prefix apps/web run typecheck
+npm --prefix apps/web run build
+uv run pre-commit install                        # optional local hooks: hygiene, ruff, mypy
 ```
 
-Unit tests cover the API liveness probe, deterministic generation, the pinned
-seed digest, refund caps and status/event invariants, the 216-case guardrail
-corpus and Hypothesis property fuzzing. Integration tests use testcontainers to
-boot a real PostgreSQL 16 container, run the same bootstrap SQL and seed loader
-as Compose, and verify role privileges, timeout behavior, the golden aggregates
-and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
-unit tests and the integration job separately.
+### Verification Coverage (Post-M7)
+* **Unit, Property & Eval Tests (`717` passed):** Covers API probes, deterministic data generation, refund caps and status/event invariants, the **216-case** labeled guardrail corpus (`107` allow / `109` reject), Hypothesis AST fuzzing, schema pruning, semantic conformance, cost rules, and numeric/entity presenter grounding.
+* **PostgreSQL 16 Integration Tests (`54` passed):** Boots real PostgreSQL 16 `testcontainers` using the exact Compose bootstrap SQL and seed loader, verifying role privileges, timeouts, golden aggregates, audit immutability, cost gating, and end-to-end `/ask`, `/ask/stream`, and `/replay` persistence.
+* **Static Analysis, Linting & Frontend Build:** `ruff` clean (`155` files), `mypy` clean (`142` source files), semantic linter clean (`3` catalogs, `10` examples, `12` eval cases), seed generator tests clean (`5` tests), and `apps/web` TypeScript + Next.js 16 Turbopack production build clean.
+* **Dependency Integrity:** `uv.lock` remains unchanged through M7 with zero unauthorized third-party Python dependencies.
 
-Current local verification after M7: **717 non-integration tests passed** (54
-integration tests deselected), **54 integration tests passed** against real
-PostgreSQL 16 testcontainers (Docker socket available), `uv run python -m
-themis_core.semantic.linter` passes (3 catalogs, 10 examples, 12 eval cases),
-`uv run pytest seed/tests/test_generator.py -q` passes (5 tests), and ruff
-format/check (155 files) and mypy (142 source files) are clean. The committed
-guardrail corpus still has **216 labeled cases** (107 allow / 109 reject).
-`uv.lock` is unchanged through M7; no third-party dependency was added.
+### Seed Determinism
+`uv.lock` pins the exact Faker and NumPy versions used by `seed/`. The determinism suite (`seed/tests/test_generator.py`) asserts a SHA-256 digest of every generated row against a committed value; any lockfile update to Faker or NumPy must be treated as an intentional dataset change reviewed alongside `seed/golden_aggregates.json` and `seed/data_card.md`.
 
-### Seed determinism
+---
 
-`uv.lock` pins the exact Faker and NumPy versions used by the seed generator. The
-determinism test (`seed/tests/test_generator.py`) asserts a SHA-256 digest of
-every generated row against a committed value, so the test **depends on those
-pinned versions**. Updating Faker or NumPy in the lock can change the digest;
-treat that as an intentional dataset change and review it together with
-`seed/golden_aggregates.json` and `seed/data_card.md`.
+## Defense-in-Depth Security Boundary
 
-## Security boundary of the read-only role
+`themisQL` enforces read-only safety at three independent layers so a single bypass cannot compromise data integrity or confidentiality:
 
-`ask_readonly` has LOGIN, no superuser/createdb/createrole/replication/bypassrls,
-CONNECTION LIMIT 10, and only `USAGE` on `analytics` plus `SELECT` on its views.
-PUBLIC defaults on the database, `public` schema and both schemas are revoked;
-the raw `warehouse` schema is not reachable by the role. The role owner (the
-seed/admin login) is the only account that can modify data.
+1. **PostgreSQL Privilege Isolation (`ask_readonly`):**
+   * `ask_readonly` is a `LOGIN` role with no `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION`, or `BYPASSRLS` privileges, capped at `CONNECTION LIMIT 10`.
+   * All `PUBLIC` defaults on the database and schemas are revoked; `ask_readonly` receives only `USAGE` on `analytics` and `SELECT` on its curated views, keeping the raw `warehouse` schema completely inaccessible.
+   * Role-level GUC defaults (`infra/target-db/sql/10_roles.sql`) configure `default_transaction_read_only = on`, `statement_timeout = 3s` (`ASK_READONLY_STATEMENT_TIMEOUT` in `infra/target-db/role_settings.env`), `lock_timeout = 1s`, `idle_in_transaction_session_timeout = 5s`, `temp_file_limit = 64MB`, `work_mem = 8MB`, and `search_path = analytics, pg_catalog`.
+   * **Hard Privilege Proof:** Because a PostgreSQL session can override session-settable GUCs via `SET default_transaction_read_only = off`, `tests/integration/test_readonly_privileges.py` and `tests/integration/test_guardrail_sandbox.py` explicitly run that `SET` command as `ask_readonly` and prove that `INSERT`, `UPDATE`, `DELETE`, `DROP`, and `CREATE` still fail with `SQLSTATE 42501` (`insufficient_privilege`).
+2. **Dual-Parser AST Guardrail Engine (`sqlglot` + `pglast`):**
+   * Rejects non-`SELECT` statements, `SET` commands, stacked queries, writable CTEs, `pg_catalog`/`information_schema` probing, PII columns, and forbidden functions (`pg_sleep`, `dblink`, file/advisory lock helpers).
+   * Rewrites the AST to inject or clamp the outermost `LIMIT` and serializes only the sanitized AST into an unforgeable `ValidatedSQL` wrapper.
+3. **Hardened Query Executor:**
+   * Accepts only `ValidatedSQL` instances, executes inside `BEGIN READ ONLY` + `SET LOCAL statement_timeout`, issues an unconditional `ROLLBACK`, and enforces an application-level cancellation watchdog.
 
-Role-level settings are applied from `infra/target-db/sql/10_roles.sql`:
-`default_transaction_read_only=on`, `statement_timeout` (single named constant
-`ASK_READONLY_STATEMENT_TIMEOUT=3s` in `infra/target-db/role_settings.env`, used
-by both the role bootstrap SQL and the integration timeout test),
-`lock_timeout=1s`, `idle_in_transaction_session_timeout=5s`,
-`temp_file_limit=64MB`, `work_mem=8MB` and `search_path=analytics, pg_catalog`.
+---
 
-**The privilege model, not these GUC defaults, is the boundary.** PostgreSQL
-lets a session change session-settable defaults such as
-`default_transaction_read_only` or `statement_timeout` if it can run arbitrary
-SQL. The integration test
-`tests/integration/test_readonly_privileges.py` and the M2 sandbox test
-`tests/integration/test_guardrail_sandbox.py` demonstrate this directly: as
-`ask_readonly` they run `SET default_transaction_read_only = off`, then attempt
-INSERT, UPDATE, DELETE, DROP and CREATE, and assert every one still fails with
-SQLSTATE `42501` (`insufficient_privilege`). The defaults are defense in depth; the hardened
-executor additionally uses `BEGIN READ ONLY`, `SET LOCAL statement_timeout`,
-`ROLLBACK` and an app-side cancellation watchdog, and accepts only
-`ValidatedSQL` minted by the AST guardrail engine. The guardrail engine rejects
-`SET`, stacked statements, writable CTEs, catalog probing, PII columns and
-forbidden functions, and serializes only the rewritten AST. A normal PostgreSQL
-role cannot be denied reads of `pg_catalog`/`information_schema` without
-breaking the server, so catalog blocking belongs to the guardrail layer.
+## Implementation & Scope Notes
 
-## Current scope notes
-
-- `app-db` enables pgvector and owns the append-only `audit` schema. The API
-  startup lifespan applies idempotent migrations (`001_audit.sql`,
-  `002_schema_index.sql`, `003_cost_summary.sql`, `004_answer_payload.sql`); the
-  audit store, replay primitives, `explain_summary` JSONB persistence and final
-  `answer_payload` snapshots are wired. Legacy audits with null answer payloads
-  remain readable through `GET /ask/{id}`.
-- `seed` supports one `small` preset. No `pg_dump` binary is committed; the
-  generator is the source of truth. Deferred seed v1 traps are listed in
-  `seed/data_card.md`.
-- M3 executes only guardrail-validated, AST-serialized SQL with injected/clamped
-  LIMIT. The unified orchestrator, bounded repair loop, SSE streaming
-  (`POST /ask/stream`, `GET /ask/{id}/events`), audit inspection
-  (`GET /audit/{id}`, `POST /audit/{id}/replay`), and startup migrations are
-  complete. M4 schema retrieval/pruning and drift checks are complete; M5
-  glossary catalogs, C2 glossary-aware context, AST conformance/repair and the
-  offline semantic linter are complete. M6 adds `CostGateStage` with read-only
-  `EXPLAIN (FORMAT JSON)` (never `ANALYZE`), configurable Green/Yellow/Red
-  thresholds, `C3_CONFIG` (pruned + glossary + bounded repair + cost gate) and
-  `explain_summary` audit columns. M7 Steps 1–3 add deterministic grounded
-  summaries with programmatic numeric/entity verification, typed full-provenance
-  responses for `POST /ask`, `/ask/stream`, `GET /ask/{id}`, SSE and
-  `POST /ask/{id}/replay`, plus `config: "c0"|"c1"|"c2"|"c3"` selection and CORS
-  for `http://localhost:3000`. The Next.js frontend (M7 Steps 4–5) does not
-  exist yet; do not expose `/ask` beyond localhost.
-- M6 deviations confirmed for this project: `C3` includes the cost gate (the
-  plan's ablation table placed it in C4), and Yellow plans execute normally with
-  warnings propagated to `DONE_WITH_WARNINGS` without a reduced timeout.
-- `.env.example` values and the Compose defaults are for local development only.
+* **Append-Only Audit Store (`app-db`):** Startup lifespan applies `001_audit.sql` through `004_answer_payload.sql`. Database triggers (`SQLSTATE 55000`) block `UPDATE` and `DELETE` on `audit.attempts` and `audit.outcomes`. `answer_payload jsonb` is persisted once on the terminal outcome `INSERT`, while legacy rows with `NULL` payloads remain readable via `GET /ask/{id}`.
+* **Confirmed Plan Deviations:**
+  * `C3` includes the M6 cost gate (`pruned + glossary + bounded repair + cost gate`), whereas the initial plan table placed the cost gate in `C4`.
+  * `Yellow` cost-gate plans execute normally and propagate structured warnings to `DONE_WITH_WARNINGS` without reducing `statement_timeout`.
+* **Local-Only Defaults:** `.env.example` credentials and Compose defaults are strictly for local development; do not expose `/ask` beyond localhost without adding authentication and rate limiting.
