@@ -5,6 +5,8 @@ SQL on the same read-only snapshot and compares predicted and gold result sets
 with the shared comparator. The default remains the frozen single-shot C0 preset;
 ``PipelineConfig.c0_repair()`` enables the bounded repair loop for an optional
 comparison run. M4 adds C1 preset (pruned schema, single shot) and recall@k.
+M5 adds C2 (glossary-aware pruned context). M6 adds C3 (pruned context +
+glossary + bounded repair + EXPLAIN cost gate).
 The production LLM client writes every response to its on-disk cache, so reruns
 with the same prompt and provider hash do not call the model again.
 
@@ -19,7 +21,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from themis_core.config import C0_CONFIG, C1_CONFIG, C2_CONFIG, PipelineConfig
+from themis_core.config import C0_CONFIG, C1_CONFIG, C2_CONFIG, C3_CONFIG, PipelineConfig
 from themis_core.executor import DEFAULT_MAX_ROWS, ExecutionResult, execute_readonly
 from themis_core.guardrails import validate_sql
 from themis_core.pipeline import PipelineResult, PipelineStatus, run_pipeline
@@ -203,6 +205,13 @@ def _config_label(config: PipelineConfig) -> str:
         and config.schema_mode.value == "pruned"
     ):
         return "C2 (pruned, glossary=on, repair=off, cost_gate=off)"
+    if config is C3_CONFIG or (
+        config.repair
+        and config.glossary
+        and config.cost_gate
+        and config.schema_mode.value == "pruned"
+    ):
+        return "C3 (pruned, glossary=on, repair=on, cost_gate=on)"
     return (
         f"Custom (schema={config.schema_mode.value}, "
         f"glossary={'on' if config.glossary else 'off'}, "

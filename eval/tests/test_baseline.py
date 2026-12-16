@@ -3,17 +3,22 @@
 from pathlib import Path
 from typing import Any
 
+from themis_core.config import C3_CONFIG
 from themis_core.executor import ExecutionError, ExecutionResult
 from themis_core.guardrails import ValidatedSQL
 from themis_core.role_settings import StatementTimeout
 from themis_core.schema import SchemaColumn, SchemaSnapshot, SchemaView
 from themis_eval.baseline import (
+    BaselineRun,
+    BaselineSummary,
+    _config_label,
     run_baseline,
     summarize_results,
     write_baseline_reports,
 )
 from themis_eval.models import Difficulty, EvalCase, Split
 from themis_eval.records import CaseResult, Verdict, load_results_jsonl
+from themis_eval.report import ReportProvenance
 from themis_llm import LLMRequest, LLMResponse
 
 DSN = "postgresql://test/db"
@@ -305,3 +310,42 @@ def test_write_baseline_reports_writes_jsonl_and_provenance(tmp_path: Path) -> N
     assert "| Max rows | 200 |" in markdown
     assert "## Execution metrics" in markdown
     assert load_results_jsonl(jsonl_path) == list(run.results)
+
+
+def test_c3_config_label_and_report_provenance(tmp_path: Path) -> None:
+    expected_label = "C3 (pruned, glossary=on, repair=on, cost_gate=on)"
+    assert _config_label(C3_CONFIG) == expected_label
+    run = BaselineRun(
+        results=(),
+        summary=BaselineSummary(
+            total=0,
+            strict_correct=0,
+            lenient_correct=0,
+            errors=0,
+            valid_sql=0,
+            strict_accuracy=None,
+            lenient_accuracy=None,
+            valid_sql_rate=None,
+            mean_latency_ms=None,
+            latency_p50_ms=None,
+            latency_p95_ms=None,
+        ),
+        provenance=ReportProvenance(
+            config=_config_label(C3_CONFIG),
+            cases_file="eval/cases/test.yaml",
+            split="dev",
+            model="test-model",
+            base_url_host="llm.example",
+            schema_fingerprint="f" * 64,
+            statement_timeout="3s",
+            max_rows=200,
+        ),
+    )
+    markdown_path = tmp_path / "c3.md"
+    jsonl_path = tmp_path / "c3.jsonl"
+
+    write_baseline_reports(run, markdown_path=markdown_path, jsonl_path=jsonl_path)
+
+    markdown = markdown_path.read_text(encoding="utf-8")
+    assert f"| Config | {expected_label} |" in markdown
+    assert jsonl_path.exists()

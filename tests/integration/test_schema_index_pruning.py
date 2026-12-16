@@ -45,7 +45,7 @@ def test_build_index_creates_schema_index(  # type: ignore[no-untyped-def]
     with psycopg.connect(app_db.dsn) as conn, conn.cursor() as cur:
         cur.execute("SELECT COUNT(*) FROM schema_index.snapshots")
         row = cur.fetchone()
-        assert row is not None and row[0] == 1
+        assert row is not None and row[0] >= 1
 
         cur.execute("SELECT COUNT(*) FROM schema_index.tables")
         row = cur.fetchone()

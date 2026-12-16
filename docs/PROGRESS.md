@@ -4,7 +4,7 @@ _Updated 2026-12-16. Fresh-session handoff: no chat history is needed._
 
 ## 1. Status
 
-**M0, M1, M2, M3 and M4 implementation is complete locally (partly uncommitted); M5 Steps 1–5 are delivered locally and verified (uncommitted).** M5 completes the versioned semantic catalogs, glossary-aware C2 prompt context, AST conformance checking/repair and the offline semantic linter. **M6 (Cost & Latency Gate) Steps 1–3 are delivered locally (uncommitted):** the `EXPLAIN (FORMAT JSON)` plan parser, read-only explainer, cost rules/thresholds, `CostGateStage`, `C3_CONFIG`, orchestrator cost-gate wiring and `003_cost_summary.sql` audit persistence are complete. **M6 Steps 4–6 (C3 eval CLI, integration tests, final docs/quality gate) are next.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
+**M0, M1, M2, M3, M4, M5 and M6 are complete locally.** M5 completes the versioned semantic catalogs, glossary-aware C2 prompt context, AST conformance checking/repair and the offline semantic linter. **M6 (Cost & Latency Gate) is complete locally:** the `EXPLAIN (FORMAT JSON)` plan parser, read-only explainer, cost rules/thresholds, `CostGateStage`, `C3_CONFIG`, orchestrator cost-gate wiring, `003_cost_summary.sql` audit persistence, `themis-eval --config c3`, real-PostgreSQL integration tests and documentation are done. **M7 (Next.js frontend and presenter grounding) is next.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
 
 ### M1 Part A delivered (committed as `3219a83`)
 
@@ -299,7 +299,7 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
 
 ---
 
-### M6 Cost & Latency Gate Steps 1–3 (delivered locally, uncommitted; stop for review)
+### M6 Cost & Latency Gate (Steps 1–6 delivered locally, uncommitted)
 
 - **Step 1 — plan parser (`core/src/themis_core/cost/plan.py`, `cost/__init__.py`):**
   - Added `ExplainSummary` plus `SeqScanFinding`, `NestedLoopFinding`, `SortHashFinding` and recursive `parse_explain_json` (accepts psycopg-decoded JSON lists, raw JSON text and single-row wrappers).
@@ -314,17 +314,37 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
   - `orchestration/orchestrator.py`: when `config.cost_gate` is enabled and no hook is injected, the orchestrator constructs `CostGateStage` with the loaded statement timeout. Every validated attempt enters `COST_CHECK` exactly once. Green/Yellow proceed to `EXECUTE`; Yellow warnings flow through presentation into `warnings` and terminal `DONE_WITH_WARNINGS`. Red creates `FailureClass.COST_RED` with deterministic hints; with `config.repair` and budget remaining it routes back to `GENERATE` with a repair prompt, otherwise it terminates in `REJECTED_COST` (`error_code="cost_red"`) with diagnostics and the `ExplainSummary`.
   - `config.py`: `cost_gate=True` is supported; added `PipelineConfig.c3()` / `C3_CONFIG` = pruned schema + glossary + bounded repair + cost gate. C0/C0_REPAIR/C1/C2 keep the cost gate off. This C3 composition is the confirmed project deviation from the plan's ablation table (where the cost gate was C4).
   - Audit persistence: `AttemptRecord` and `AuditOutcomeRecord` carry optional `explain_summary` dicts, `PostgresAuditStore` inserts/reads them as JSONB, `PipelineResult` exposes `explain_summary`, and new idempotent migration `infra/app-db/migrations/003_cost_summary.sql` adds `explain_summary jsonb` to `audit.attempts` and `audit.outcomes` and records version `003_cost_summary` in `public.schema_migrations` (matching 001/002 conventions; API startup migrator picks it up automatically).
-  - Tests added/updated: `core/tests/test_cost_plan.py` (16 tests), `core/tests/test_cost_rules.py`, `core/tests/test_cost_explain.py`, `core/tests/test_cost_gate.py`, plus cost-gate orchestrator tests (Red repair with hints and single `COST_CHECK` per attempt, Red without repair → `REJECTED_COST`, Red with exhausted budget → `REJECTED_COST`, Yellow → `DONE_WITH_WARNINGS`) and audit-record summary preservation.
+  - Tests added/updated: `core/tests/test_cost_plan.py` (16 tests), `core/tests/test_cost_rules.py`, `core/tests/test_cost_explain.py`, `core/tests/test_cost_gate_stage.py`, plus cost-gate orchestrator tests (Red repair with hints and single `COST_CHECK` per attempt, Red without repair → `REJECTED_COST`, Red with exhausted budget → `REJECTED_COST`, Yellow → `DONE_WITH_WARNINGS`) and audit-record summary preservation.
 - **Checks that passed locally (M6 Steps 1–3):**
-  - `uv run pytest core/tests/test_cost_plan.py core/tests/test_cost_explain.py core/tests/test_cost_rules.py core/tests/test_cost_gate.py core/tests/test_config.py core/tests/test_stages.py core/tests/test_orchestrator.py core/tests/test_audit_store.py -q` — **86 passed**.
+  - `uv run pytest core/tests/test_cost_plan.py core/tests/test_cost_explain.py core/tests/test_cost_rules.py core/tests/test_cost_gate_stage.py core/tests/test_config.py core/tests/test_stages.py core/tests/test_orchestrator.py core/tests/test_audit_store.py -q` — **86 passed**.
   - `uv run pytest -m "not integration" -q` — **695 passed, 49 deselected**.
   - `uv run ruff format --check .` — **145 files already formatted**.
   - `uv run ruff check .` — **All checks passed**.
   - `uv run mypy` — **no issues in 132 source files**.
   - `uv.lock` unchanged; no third-party dependency added.
 
+- **Step 4 — C3 eval support (`themis_eval`):**
+  - `eval/src/themis_eval/cli.py`: `--config c3` selects `C3_CONFIG` (pruned schema + glossary + bounded repair + cost gate), requires `--app-database-url` or `APP_DATABASE_URL` consistently with `c1`/`c2`, and forwards it to `run_baseline`; `eval/src/themis_eval/baseline.py` adds the `C3 (pruned, glossary=on, repair=on, cost_gate=on)` label and keeps the same pruned-mode drift checks and recall@k path as C1/C2.
+  - Added `eval/tests/test_eval_cli.py` (config selection for c0/c1/c2/c3, `APP_DATABASE_URL` requirement/fallback, c0 unaffected) and a C3 label/report-provenance test in `eval/tests/test_baseline.py`. Note: test module basenames are unique (`test_eval_cli.py`, `test_cost_gate_stage.py`) because the repo uses pytest's default import-prepend mode.
+- **Step 5 — real PostgreSQL integration tests (`tests/integration/test_cost_gate.py`):**
+  - `test_explain_is_read_only_non_analyze_and_does_not_execute_query`: runs `explain_validated_readonly` as `ask_readonly` on an unconstrained cross join under a 3s timeout; confirms a plan is returned (a real execution hits the timeout), confirms `ask_readonly` still gets `InsufficientPrivilege` on a write, and compares row counts before/after.
+  - `test_expensive_query_is_red_and_rejected_cost_when_repair_disabled`: real orchestrator + cost gate against target/app DBs; expensive query is classified Red, terminates in `REJECTED_COST` with `error_code="cost_red"` and hints, and persists `explain_summary` as JSONB on `audit.attempts` and `audit.outcomes`; also verifies migration `003_cost_summary` and JSONB column types.
+  - `test_c3_repairs_cost_red_and_persists_explain_summaries`: builds the schema index and runs C3 through `run_pipeline` and audited `run_orchestrated` with a deterministic fake LLM; attempt 1 is `COST_RED` with optimization hints in the repair prompt, attempt 2 is a selective query that passes `COST_CHECK` and succeeds; both attempts' `explain_summary` JSONB and the outcome's summary are read back via `PostgresAuditStore`. Exactly one `COST_CHECK` transition per attempt (`[1, 2]`).
+  - Updated the pre-existing `tests/integration/test_schema_index_pruning.py` snapshot-count assertion from `== 1` to `>= 1` because the shared session-scoped `app_db` now legitimately accumulates snapshots from C2 and C3 tests running before it.
+- **Step 6 — final docs and quality gate:**
+  - Updated `README.md`, `core/README.md`, `eval/README.md` and this file with M6 module layout, default thresholds, `003_cost_summary.sql`, `--config c3`, confirmed deviations and final test counts.
+  - **Confirmed deviation 1:** `C3_CONFIG` combines `PRUNED` schema + glossary + bounded repair + cost gate (the plan's ablation table put the cost gate in C4).
+  - **Confirmed deviation 2:** Yellow plans execute normally with structured warnings propagated to `warnings`/`DONE_WITH_WARNINGS`; no reduced timeout is applied for Yellow.
+  - **Final checks that passed locally (M6 Steps 1–6):**
+    - `uv run pytest seed/tests/test_generator.py -q` — **5 passed**.
+    - `uv run pytest -m "not integration" -q` — **703 passed, 52 deselected**.
+    - `uv run pytest -m integration -q` — **52 passed, 703 deselected** against real PostgreSQL 16 testcontainers (Docker socket available).
+    - `uv run ruff format --check .` — **147 files already formatted**.
+    - `uv run ruff check .` — **All checks passed**.
+    - `uv run mypy` — **no issues in 134 source files**.
+    - `git diff --stat -- uv.lock` — empty; no state-changing git commands run and no third-party dependency added.
+
 ## 5. Next steps
 
-1. **Review and commit checkpoint for M6 Steps 1–3:** inspect the cost package, orchestrator/config changes, `003_cost_summary.sql`, tests and this section; rerun the targeted and full non-integration checks above.
-2. **M6 Steps 4–6 (remaining before M6 review):** `themis-eval --config c3` and C3 labels; integration tests against real `target_db` + `app_db` for read-only EXPLAIN, `REJECTED_COST`/repair and audit persistence; final `README.md` / `core/README.md` / `eval/README.md` updates and the full quality gate.
-3. **M7 (after M6):** Dual-pane UX (answer pane, inspector tabs, chart chooser, grounding check, feedback/flagging, history) and presenter grounding on glossary bindings/cost metadata.
+1. **Review and commit checkpoint for M6 Steps 4–6:** inspect `eval/src/themis_eval/{cli,baseline}.py`, `eval/tests/test_eval_cli.py`, `eval/tests/test_baseline.py`, `tests/integration/test_cost_gate.py`, the shared-`app_db` assertion change in `tests/integration/test_schema_index_pruning.py`, and the updated docs; rerun the quality gate above.
+2. **M7 (next milestone):** Dual-pane UX (answer pane, inspector tabs, chart chooser, grounding check, feedback/flagging, history) and presenter grounding on glossary bindings/cost metadata; frontend reserved under `apps/web/`.

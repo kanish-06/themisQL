@@ -7,20 +7,24 @@ sandbox and evaluation are deterministic engineering.
 
 This repository has completed **M0 (Foundations)**, **M1 (walking skeleton
 plus eval v0)**, **M2 (Guardrails and Sandbox)**, **M3 (State Machine,
-Bounded Repair Loop, and Audit Store)**, **M4 (Schema Index and Pruning)**, and
-**M5 (Metric Glossary and Conformance)**: a bootable local stack, a populated
-and documented target database, a hardened read-only role, the unified M3
-orchestration pipeline with bounded repair and audit persistence, SSE streaming
-endpoints (`POST /ask/stream`, `GET /ask/{id}/events`), audit inspection
-(`GET /audit/{id}`, `POST /audit/{id}/replay`), schema index with hybrid
-BM25+vector retrieval and FK-graph pruning, schema drift detection, C1 eval with
-`recall@k`, a recorded C1 baseline, versioned semantic catalogs (7 metrics, 6
-dimensions, 10 tables, 10 examples), C2 glossary-aware context + AST
-conformance/repair, and an offline CI semantic linter. The pure AST guardrail
-engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor, a
-**216-case** labeled benign/adversarial corpus, Hypothesis property fuzzing, and
-end-to-end PostgreSQL 16 sandbox tests are all wired. The cost gate (M6) and
-frontend (M7) remain later milestones.
+Bounded Repair Loop, and Audit Store)**, **M4 (Schema Index and Pruning)**,
+**M5 (Metric Glossary and Conformance)**, and **M6 (Cost & Latency Gate)**: a
+bootable local stack, a populated and documented target database, a hardened
+read-only role, the unified M3 orchestration pipeline with bounded repair and
+audit persistence, SSE streaming endpoints (`POST /ask/stream`,
+`GET /ask/{id}/events`), audit inspection (`GET /audit/{id}`,
+`POST /audit/{id}/replay`), schema index with hybrid BM25+vector retrieval and
+FK-graph pruning, schema drift detection, C1 eval with `recall@k`, a recorded
+C1 baseline, versioned semantic catalogs (7 metrics, 6 dimensions, 10 tables,
+10 examples), C2 glossary-aware context + AST conformance/repair, an offline CI
+semantic linter, and the M6 read-only `EXPLAIN (FORMAT JSON)` cost gate with
+Green/Yellow/Red rules, `C3` (pruned + glossary + bounded repair + cost gate),
+`explain_summary` JSONB audit persistence and real-PostgreSQL cost-gate
+integration tests. The pure AST guardrail engine, AST-serialized LIMIT
+rewriting, `ValidatedSQL`-only executor, a **216-case** labeled
+benign/adversarial corpus, Hypothesis property fuzzing, and end-to-end
+PostgreSQL 16 sandbox tests are all wired. The frontend (M7) remains a later
+milestone.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -41,8 +45,10 @@ What happens:
    the `ask_readonly` login role, and creates the `warehouse` and `analytics`
    schemas.
 2. `app-db` (`pgvector/pgvector:0.8.7-pg16-bookworm`) initializes `themis_app`,
-   enables the `vector` extension and creates the append-only `audit` schema
-   from `infra/app-db/migrations/001_audit.sql`.
+   enables the `vector` extension and applies the idempotent migrations
+   `001_audit.sql` (append-only `audit` schema), `002_schema_index.sql`
+   (schema-index tables) and `003_cost_summary.sql` (`explain_summary jsonb` on
+   `audit.attempts` and `audit.outcomes`).
 3. `seed` waits for `target-db` to be healthy, generates the deterministic
    `small` preset (50,000 orders), loads it, recreates the `analytics` views,
    applies grants and runs `ANALYZE`, then exits successfully.
@@ -88,7 +94,8 @@ uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
 apps/api/   FastAPI app (/healthz, /readyz, C0 /ask) and themis-ask CLI
 apps/web/   reserved for the Next.js frontend (M7)
 core/       AST guardrails, hardened executor, schema introspection, C0 pipeline,
-            M3 orchestration/repair/audit primitives, M4 index/pruning, M5 semantic layer
+            M3 orchestration/repair/audit, M4 index/pruning, M5 semantic layer,
+            M6 cost gate (plan parser, read-only explainer, rules, gate stage)
 llm/        OpenAI-compatible LLMClient, prompts, response cache
 semantic/   versioned glossary.yaml, tables.yaml, examples.yaml (M5)
 seed/       deterministic generator, loader, schema/views, data card, golden aggregates
@@ -119,18 +126,14 @@ as Compose, and verify role privileges, timeout behavior, the golden aggregates
 and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
 unit tests and the integration job separately.
 
-Current local verification after M5 Steps 1–5: **646 non-integration tests
-passed** (49 integration tests deselected), `uv run python -m
-themis_core.semantic.linter` passes (3 catalogs, 10 examples, 12 eval cases),
-and ruff format/check and mypy (123 source files) are clean. The integration
-suite could not be executed in the latest environment because the Docker socket
-was unavailable; a Docker-host run previously passed 48/49, exposing a duplicate
-`validate -> validate` transition in the C2 conformance-repair path that is now
-fixed and covered by a non-Docker orchestrator unit test. Run
-`uv run pytest -m integration -q` on a Docker host to confirm 49/49 before
-merging. The committed guardrail corpus still has **216 labeled cases** (107
-allow / 109 reject). `uv.lock` is unchanged by M5; no third-party dependency was
-added.
+Current local verification after M6 Steps 1–6: **703 non-integration tests
+passed** (52 integration tests deselected), **52 integration tests passed**
+against real PostgreSQL 16 testcontainers (Docker socket available), `uv run
+python -m themis_core.semantic.linter` passes (3 catalogs, 10 examples, 12 eval
+cases), `uv run pytest seed/tests/test_generator.py -q` passes (5 tests), and
+ruff format/check (147 files) and mypy (134 source files) are clean. The
+committed guardrail corpus still has **216 labeled cases** (107 allow / 109
+reject). `uv.lock` is unchanged through M6; no third-party dependency was added.
 
 ### Seed determinism
 
@@ -175,9 +178,10 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
 
 ## Current scope notes
 
-- `app-db` enables pgvector and owns the M3 append-only `audit` schema. The API
-  startup lifespan applies idempotent migrations; the audit store and replay
-  primitives are fully wired.
+- `app-db` enables pgvector and owns the append-only `audit` schema. The API
+  startup lifespan applies idempotent migrations (`001_audit.sql`,
+  `002_schema_index.sql`, `003_cost_summary.sql`); the audit store, replay
+  primitives and `explain_summary` JSONB persistence are wired.
 - `seed` supports one `small` preset. No `pg_dump` binary is committed; the
   generator is the source of truth. Deferred seed v1 traps are listed in
   `seed/data_card.md`.
@@ -187,6 +191,12 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
   (`GET /audit/{id}`, `POST /audit/{id}/replay`), and startup migrations are
   complete. M4 schema retrieval/pruning and drift checks are complete; M5
   glossary catalogs, C2 glossary-aware context, AST conformance/repair and the
-  offline semantic linter are complete. The cost gate (M6) and frontend (M7)
-  do not exist yet; do not expose `/ask` beyond localhost.
+  offline semantic linter are complete. M6 adds `CostGateStage` with read-only
+  `EXPLAIN (FORMAT JSON)` (never `ANALYZE`), configurable Green/Yellow/Red
+  thresholds, `C3_CONFIG` (pruned + glossary + bounded repair + cost gate) and
+  `explain_summary` audit columns. The frontend (M7) does not exist yet; do not
+  expose `/ask` beyond localhost.
+- M6 deviations confirmed for this project: `C3` includes the cost gate (the
+  plan's ablation table placed it in C4), and Yellow plans execute normally with
+  warnings propagated to `DONE_WITH_WARNINGS` without a reduced timeout.
 - `.env.example` values and the Compose defaults are for local development only.

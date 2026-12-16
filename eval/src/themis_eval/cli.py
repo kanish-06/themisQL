@@ -1,15 +1,17 @@
-"""Command-line entry point for gold validation and the C0/C1 baseline.
+"""Command-line entry point for gold validation and the C0/C1/C2/C3 baseline.
 
 Examples::
 
     themis-eval validate --cases eval/cases/m1_draft.yaml --write
     themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev
-    themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev --config c1
+    themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev --config c3
 
 The baseline needs ``TARGET_DATABASE_URL`` plus ``LLM_BASE_URL``,
 ``LLM_API_KEY`` and ``LLM_MODEL`` in the environment (a local ``.env`` is not
-loaded automatically). Predicted and gold SQL pass the AST guardrail engine
-before the hardened read-only executor runs them.
+loaded automatically). ``c1``, ``c2`` and ``c3`` also need
+``APP_DATABASE_URL`` (or ``--app-database-url``) for the schema index and
+pruned context. Predicted and gold SQL pass the AST guardrail engine before
+the hardened read-only executor runs them.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG, C1_CONFIG, C2_CONFIG
+from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG, C1_CONFIG, C2_CONFIG, C3_CONFIG
 from themis_core.executor import DEFAULT_MAX_ROWS
 from themis_core.role_settings import load_statement_timeout
 from themis_llm import LLMConfigurationError, OpenAICompatibleLLMClient
@@ -90,17 +92,18 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_common_case_arguments(baseline)
     baseline.add_argument(
         "--config",
-        choices=["c0", "c1", "c2"],
+        choices=["c0", "c1", "c2", "c3"],
         default="c0",
         help=(
             "pipeline config preset: c0 (full_ddl), c1 (pruned), "
-            "or c2 (pruned + glossary) (default: %(default)s)"
+            "c2 (pruned + glossary), or c3 (pruned + glossary + repair + cost gate) "
+            "(default: %(default)s)"
         ),
     )
     baseline.add_argument(
         "--app-database-url",
         default=None,
-        help="app DB DSN for schema index (required for c1, default: APP_DATABASE_URL)",
+        help="app DB DSN for schema index (required for c1/c2/c3, default: APP_DATABASE_URL)",
     )
     baseline.add_argument(
         "--split",
@@ -196,14 +199,16 @@ def _run_baseline(args: argparse.Namespace) -> int:
         config = C1_CONFIG
     elif args.config == "c2":
         config = C2_CONFIG
+    elif args.config == "c3":
+        config = C3_CONFIG
     elif args.repair:
         config = C0_REPAIR_CONFIG
     else:
         config = C0_CONFIG
 
-    # Resolve app_database_url for C1 and C2 (both need pruned schema)
+    # Resolve app_database_url for C1, C2 and C3 (all use pruned schema)
     app_database_url = None
-    if args.config in ("c1", "c2"):
+    if args.config in ("c1", "c2", "c3"):
         app_database_url = args.app_database_url or os.environ.get("APP_DATABASE_URL")
         if not app_database_url:
             print(
