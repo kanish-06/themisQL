@@ -6,6 +6,7 @@ from themis_core.orchestration import (
     NoOpTriage,
     PassThroughCostCheck,
     PassThroughPresenter,
+    PrunedContextBuilder,
     TriageKind,
     execution_presentation_input,
 )
@@ -70,3 +71,13 @@ def test_presenter_pass_through_forwards_warnings_and_bounded_rows() -> None:
     assert presentation.summary is None
     assert presentation.chart is None
     assert presentation.warnings == ("empty_result",)
+
+
+def test_pruned_context_builder_requires_app_db_url() -> None:
+    """PrunedContextBuilder should require both target and app DB URLs."""
+    builder = PrunedContextBuilder(
+        target_database_url="postgresql://target/db",
+        app_database_url="postgresql://app/db",
+    )
+    assert builder._target_database_url == "postgresql://target/db"
+    assert builder._app_database_url == "postgresql://app/db"

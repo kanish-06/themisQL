@@ -9,8 +9,11 @@ description = "Pure themisQL core modules (executor, schema, schema-aware pipeli
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "pglast>=8.9",
+  "pgvector>=0.3",
   "psycopg[binary]>=3.2",
+  "rank-bm25>=0.2",
   "sqlglot>=30.40.0",
+  "tiktoken>=0.7",
   "themis-llm",
 ]
 

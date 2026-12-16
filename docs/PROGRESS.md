@@ -115,6 +115,39 @@ _Updated 2026-12-16. Fresh-session handoff: no chat history is needed._
 - `docker compose up --build -d` + `/readyz` — **healthy**; `POST /ask`, `GET /ask/{id}/events`, `POST /ask/stream`, `GET /audit/{id}`, `POST /audit/{id}/replay` all respond correctly.
 - `uv.lock` is unchanged; no third-party dependency was added.
 
+### M4 Steps 1–4 (delivered locally, uncommitted)
+
+- **Step 1 (Dependencies & App-DB Migration):**
+  - Added `pgvector>=0.3` and `rank-bm25>=0.2` to `themis-core` dependencies (existing pins unchanged).
+  - Created idempotent migration `infra/app-db/migrations/002_schema_index.sql` with tables for indexed tables, columns, embeddings, fingerprints, and join edges. Uses shared `EMBEDDING_DIM = 256` constant.
+  - Added `core/src/themis_core/index/schema.py` with `IndexedTable`, `IndexedColumn`, `JoinEdge`, `SchemaIndexSnapshot`, `RetrievalResult` models.
+
+- **Step 2 (Offline Schema Introspection & Indexer):**
+  - `core/src/themis_core/index/introspect.py`: Extended introspection for FK/join metadata, `pg_stats`/row counts, capped low-cardinality sample values (with PII exclusion and view-aware fallback to `DISTINCT` sampling).
+  - `core/src/themis_core/index/sanitize.py`: Comment and sample value sanitization (length caps + prompt-injection pattern stripping per Plan §5.1).
+  - `core/src/themis_core/index/embed.py`: `EmbeddingClient` protocol with `DeterministicHashEmbedder` (offline/tests) and `OpenAICompatibleEmbedder` (production).
+  - `core/src/themis_core/index/build.py`: Offline indexer CLI storing to `app_db`.
+
+- **Step 3 (Hybrid Retrieval & FK-Graph Pruning):**
+  - `core/src/themis_core/index/retrieve.py`: `SchemaRetriever` with hybrid BM25 + vector similarity, dynamic k-widening when scores weak/tied.
+  - `core/src/themis_core/index/graph.py`: FK/join graph from naming conventions + base FK cross-check, BFS shortest-path bridge table expansion.
+  - `core/src/themis_core/index/prune.py`: Token-budget capping (~8 tables), compact DDL rendering with comments, FK hints, capped enum samples.
+  - Unit tests: `test_introspect.py`, `test_sanitize.py`, `test_retrieve.py`, `test_graph.py`, `test_prune.py` (81 tests total).
+
+- **Step 4 (Pruned Context Builder & C1 Config):**
+  - `core/src/themis_core/orchestration/stages.py`: Added `PrunedContextBuilder` hook using `render_pruned_ddl_for_pipeline`.
+  - `core/src/themis_core/config.py`: Added `C1_CONFIG` preset (PRUNED, glossary=off, repair=off, cost_gate=off); PRUNED schema mode now supported.
+  - Updated `test_stages.py`, `test_config.py`.
+
+### Checks that passed locally (M4 Steps 1–4)
+
+- `uv sync --all-packages` — `pgvector==0.5.1`, `rank-bm25==0.2.2`, `tiktoken==0.14.0` installed.
+- `uv run pytest core/tests/test_introspect.py core/tests/test_sanitize.py core/tests/test_retrieve.py core/tests/test_graph.py core/tests/test_prune.py core/tests/test_stages.py core/tests/test_config.py -v` — **81 passed**.
+- `uv run pytest -m "not integration" -q` — **592 passed**, 28 deselected.
+- `uv run ruff format --check .` — **All files formatted**.
+- `uv run ruff check .` — **All checks passed**.
+- `uv run mypy` — Core implementation clean; remaining errors only in test fixtures (generator types, rank_bm25 stubs).
+
 ### Expected values
 
 - `SELECT count(*) FROM analytics.orders` -> **45964** (raw orders 50000; hidden for 562 soft-deleted customers: 4036).

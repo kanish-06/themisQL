@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 from themis_core.executor import ExecutionResult
 from themis_core.guardrails import GuardrailReport
+from themis_core.index import PruneConfig, render_pruned_ddl_for_pipeline
 from themis_core.schema import (
     SchemaSnapshot,
     introspect_analytics,
@@ -85,6 +86,38 @@ class FullDdlContextBuilder:
             snapshot=snapshot,
             ddl=render_full_ddl(snapshot),
             schema_fingerprint=schema_fingerprint(snapshot),
+        )
+
+
+class PrunedContextBuilder:
+    """M4 context hook: retrieve and prune schema to relevant tables/columns."""
+
+    def __init__(
+        self,
+        target_database_url: str,
+        app_database_url: str,
+        *,
+        snapshot: SchemaSnapshot | None = None,
+        prune_config: PruneConfig | None = None,
+    ) -> None:
+        self._target_database_url = target_database_url
+        self._app_database_url = app_database_url
+        self._snapshot = snapshot
+        self._prune_config = prune_config or PruneConfig()
+
+    def __call__(self, question: str) -> ContextBuildResult:
+        pruned_ddl, snapshot, fp = render_pruned_ddl_for_pipeline(
+            question=question,
+            app_dsn=self._app_database_url,
+            target_dsn=self._target_database_url,
+            prune_config=self._prune_config,
+        )
+        # Use provided snapshot if available, otherwise use the one from introspection
+        final_snapshot = self._snapshot or snapshot
+        return ContextBuildResult(
+            snapshot=final_snapshot,
+            ddl=pruned_ddl,
+            schema_fingerprint=fp,
         )
 
 
