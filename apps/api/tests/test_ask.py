@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from themis_api.ask import get_c0_runner, get_llm_client
+from themis_api.ask import get_c0_runner, get_llm_client, get_pipeline_runner
 from themis_api.config import Settings, get_settings
 from themis_api.main import create_app
 from themis_core.config import C0_CONFIG
@@ -74,7 +74,9 @@ def _client_with(
         }
     )
     app.dependency_overrides[get_settings] = lambda: settings
-    app.dependency_overrides[get_c0_runner] = lambda: runner or (lambda *a, **k: _pipeline_result())
+    app.dependency_overrides[get_pipeline_runner] = lambda: (
+        runner or (lambda *a, **k: _pipeline_result())
+    )
     app.dependency_overrides[get_llm_client] = lambda: _UnusedLLM()
     return TestClient(app)
 

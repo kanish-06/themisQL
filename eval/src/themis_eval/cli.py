@@ -19,6 +19,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG
 from themis_core.executor import DEFAULT_MAX_ROWS
 from themis_core.role_settings import load_statement_timeout
 from themis_llm import LLMConfigurationError, OpenAICompatibleLLMClient
@@ -99,6 +100,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="row cap passed to the executor (default: %(default)s)",
     )
     baseline.add_argument(
+        "--repair",
+        action="store_true",
+        help="enable the M3 bounded repair loop (default: single-shot C0)",
+    )
+    baseline.add_argument(
+        "--repair-wall-clock-seconds",
+        type=float,
+        default=60.0,
+        help="wall-clock cap for the repair loop (default: %(default)s)",
+    )
+    baseline.add_argument(
         "--cache-dir",
         type=Path,
         default=None,
@@ -172,6 +184,8 @@ def _run_baseline(args: argparse.Namespace) -> int:
         split=Split(args.split),
         max_rows=args.max_rows,
         statement_timeout=load_statement_timeout(),
+        config=C0_REPAIR_CONFIG if args.repair else C0_CONFIG,
+        repair_wall_clock_seconds=args.repair_wall_clock_seconds,
     )
     write_baseline_reports(run, markdown_path=args.markdown, jsonl_path=args.jsonl)
     _print_summary(run.summary)

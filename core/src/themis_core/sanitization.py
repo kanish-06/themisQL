@@ -38,7 +38,7 @@ def sanitize_error(message: str, *, max_length: int = _DEFAULT_MAX_LENGTH) -> st
     if not text:
         return "unknown error"
 
-    text = _DSN.sub("postgresql://<redacted>", text)
+    text = _DSN.sub("<redacted>", text)
     text = _IPV4.sub("<host>", text)
     text = _HOST_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=<redacted>", text)
     text = _HOST_PHRASE.sub(lambda match: f'{match.group(1)} "<redacted>"', text)

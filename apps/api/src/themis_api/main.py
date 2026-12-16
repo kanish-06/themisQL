@@ -1,13 +1,19 @@
 """themisQL API entrypoint.
 
 M1 Part B added the C0 ``/ask`` endpoint; M2 wires the AST guardrail engine into
-the pipeline before the hardened read-only executor.
+the pipeline before the hardened read-only executor. M3 adds the unified
+orchestrator, bounded repair loop, SSE streaming, audit endpoints and startup
+migrations.
 """
 
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request, status
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Query, Request, status
+from fastapi.responses import JSONResponse, StreamingResponse
+from themis_core.orchestration.audit import AuditStore
+from themis_core.orchestration.state_machine import RunState
 from themis_llm import LLMClient, LLMConfigurationError
 
 from .ask import (
@@ -15,17 +21,46 @@ from .ask import (
     AskRequest,
     AskResponse,
     C0Runner,
-    get_c0_runner,
     get_llm_client,
+    get_pipeline_runner,
     run_ask,
 )
+from .audit_api import get_audit_store
 from .config import Settings, get_settings
 from .db import check_database
+from .events import stream_persisted_events
+from .migrations import MigrationError, apply_migrations
+
+
+def get_audit_store_dependency(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AuditStore:
+    """FastAPI dependency to get the audit store."""
+    return get_audit_store(settings)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Application lifespan: run app-db migrations on startup."""
+    settings = get_settings()
+    try:
+        apply_migrations(settings.app_database_url.get_secret_value())
+    except MigrationError as exc:
+        # Log but don't fail startup - the readyz endpoint will surface DB issues
+        print(f"[startup] app-db migration warning: {exc}")
+    except Exception as exc:
+        # Catch-all for any other issues (e.g., DB not ready yet)
+        print(f"[startup] app-db migration error: {exc}")
+    yield
 
 
 def create_app() -> FastAPI:
     """Build the FastAPI application without performing I/O at import time."""
-    application = FastAPI(title="themisQL API", version="0.1.0")
+    application = FastAPI(
+        title="themisQL API",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
 
     @application.exception_handler(LLMConfigurationError)
     def llm_configuration_error(request: Request, exc: LLMConfigurationError) -> JSONResponse:
@@ -70,8 +105,9 @@ def create_app() -> FastAPI:
     def ask(
         payload: AskRequest,
         settings: Annotated[Settings, Depends(get_settings)],
-        runner: Annotated[C0Runner, Depends(get_c0_runner)],
+        runner: Annotated[C0Runner, Depends(get_pipeline_runner)],
         llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+        audit_store: Annotated[AuditStore, Depends(get_audit_store_dependency)],
     ) -> AskResponse | JSONResponse:
         try:
             return run_ask(
@@ -80,6 +116,9 @@ def create_app() -> FastAPI:
                 max_rows=settings.ask_max_rows,
                 llm_client=llm_client,
                 runner=runner,
+                repair=settings.ask_repair_enabled,
+                repair_wall_clock_seconds=settings.ask_repair_wall_clock_seconds,
+                audit_store=audit_store,
             )
         except AskError as exc:
             error_payload = AskResponse(
@@ -92,6 +131,114 @@ def create_app() -> FastAPI:
                 status_code=exc.http_status,
                 content=error_payload.model_dump(mode="json"),
             )
+
+    # Include audit and events routers
+    # Ask events SSE endpoint
+    @application.get("/ask/{request_id}/events")
+    async def get_ask_events(
+        request_id: str,
+        audit_store: Annotated[AuditStore, Depends(get_audit_store_dependency)],
+        after_seq: int = Query(0, ge=0, description="Only return events with seq > after_seq"),
+    ) -> StreamingResponse:
+        """SSE stream that replays persisted events then tails live events."""
+
+        async def event_generator() -> AsyncGenerator[str, None]:
+            async for frame in stream_persisted_events(
+                audit_store, request_id, after_seq=after_seq
+            ):
+                yield frame
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # POST /ask/stream SSE endpoint
+    @application.post("/ask/stream")
+    async def ask_stream(
+        payload: AskRequest,
+        settings: Annotated[Settings, Depends(get_settings)],
+        audit_store: Annotated[AuditStore, Depends(get_audit_store_dependency)],
+        llm_client: Annotated[LLMClient, Depends(get_llm_client)],
+        runner: Annotated[C0Runner, Depends(get_pipeline_runner)],
+    ) -> StreamingResponse:
+        """SSE streaming execution of a question."""
+        from uuid import uuid4
+
+        from .ask import AskError, run_ask
+        from .events import EventBroker, stream_execution
+
+        request_id = str(uuid4())
+        broker = EventBroker()
+
+        def run() -> None:
+            try:
+                result = run_ask(
+                    payload.question,
+                    target_database_url=settings.target_database_url.get_secret_value(),
+                    max_rows=settings.ask_max_rows,
+                    llm_client=llm_client,
+                    runner=runner,
+                    request_id=request_id,
+                    audit_store=audit_store,
+                    event_sink=broker.publish,
+                    repair=settings.ask_repair_enabled,
+                    repair_wall_clock_seconds=settings.ask_repair_wall_clock_seconds,
+                )
+                # Convert to response dict for SSE
+                broker.publish_result(
+                    {
+                        "request_id": result.request_id,
+                        "terminal_state": result.terminal_state,
+                        "status": result.status,
+                        "sql": result.sql,
+                        "tables_used": result.tables_used,
+                        "assumptions": result.assumptions,
+                        "columns": result.columns,
+                        "rows": result.rows,
+                        "row_count": result.row_count,
+                        "truncated": result.truncated,
+                        "latency_ms": result.latency_ms,
+                        "llm_latency_ms": result.llm_latency_ms,
+                        "execution_latency_ms": result.execution_latency_ms,
+                        "warnings": result.warnings,
+                        "error": result.error,
+                        "error_code": result.error_code,
+                    }
+                )
+                broker.finish(
+                    RunState(result.terminal_state)
+                    if result.terminal_state
+                    else RunState.FAILED_UNREPAIRABLE
+                )
+            except AskError as exc:
+                broker.publish_error(exc.code, exc.message)
+            except Exception as exc:
+                broker.publish_error("internal_error", str(exc))
+
+        async def event_generator() -> AsyncGenerator[str, None]:
+            async for frame in stream_execution(broker, run):
+                yield frame
+
+        return StreamingResponse(
+            event_generator(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # Include audit API router
+    from .audit_api import router as audit_router_api
+
+    application.include_router(audit_router_api)
 
     return application
 

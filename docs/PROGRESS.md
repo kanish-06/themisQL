@@ -96,6 +96,25 @@ _Updated 2026-12-16. Fresh-session handoff: no chat history is needed._
 - `docker compose config --quiet` — **passed** with the audit migration mount.
 - `uv.lock` is unchanged; no third-party dependency was added.
 
+### M3 Steps 5–7 (delivered locally, uncommitted)
+
+- **Step 5 delivered:** `core/src/themis_core/orchestration/orchestrator.py` wires the typed FSM, stage hooks (`TRIAGE`, `CONTEXT_BUILD`, `COST_CHECK`, `PRESENT`), `LLMClient` generation, M2 `validate_sql`, `execute_readonly`, bounded repair loop (`RepairLedger` + `repair_prompts`), `INFRA` backoff retries outside the repair budget, event emission, and `AuditStore` persistence. `core/src/themis_core/pipeline.py` now exposes `run_pipeline` (unified M3 path) and `run_c0` (single-shot `C0_CONFIG` wrapper). `eval/src/themis_eval/baseline.py` and `cli.py` updated to keep `C0` single-shot by default while supporting `--repair` / `--repair-wall-clock-seconds` flags. `core/tests/test_orchestrator.py` (15 tests) covers FSM transitions, 3-attempt total cap, wall-clock cap, immediate `REJECTED_UNSAFE` on `POLICY_HARD`, once-only repair on `POLICY_SCOPE`/`TIMEOUT`, duplicate normalized AST abort, `EMPTY_RESULT` → `DONE_WITH_WARNINGS`, `INFRA` retries not charged to budget, and injected-fault repairs (`UNKNOWN_IDENTIFIER` bad column and `DB_ERROR` type mismatch).
+
+- **Step 6 delivered:** FastAPI lifespan in `apps/api/src/themis_api/main.py` now calls `apply_migrations` at startup. `apps/api/src/themis_api/events.py` provides SSE formatting, `EventBroker`, `stream_persisted_events` (replay + tail), and `stream_execution`. `apps/api/src/themis_api/audit_api.py` exposes `GET /ask/{request_id}/events` (SSE replay/tail), `POST /ask/stream` (SSE execution), updated `POST /ask` returning `request_id`, `terminal_state`, `attempts`, `events`, `warnings`, and legacy `status`, plus `GET /audit/{request_id}` (inspect stored request, events, attempts, outcome) and `POST /audit/{request_id}/replay` (revalidate and re-execute recorded final SQL without LLM). `apps/api/src/themis_api/config.py` adds `ASK_REPAIR_ENABLED` (default `true`) and `ASK_REPAIR_WALL_CLOCK_SECONDS` (default `60.0`). Unit tests in `apps/api/tests/` updated for new dependencies and response shapes.
+
+- **Step 7 delivered:** `tests/integration/test_orchestrator_audit.py` (12 tests) verifies real `target_db` + `app_db` execution using fake LLM clients: full happy path, injected DB fault repair across attempts, audit persistence, SSE event ordering, and audit replay (including schema-fingerprint drift detection).
+
+### Checks that passed locally (M3 Steps 5–7)
+
+- `uv run pytest seed/tests/test_generator.py -q` — **5 passed**; seed digest unaffected.
+- `uv run ruff format --check .` — **107 files already formatted**.
+- `uv run ruff check .` — **All checks passed**.
+- `uv run mypy` — **no issues in 94 source files**.
+- `uv run pytest -m "not integration" -q` — **525 passed**, 28 deselected (the full non-integration suite).
+- `uv run pytest -m integration -q` — **28 passed** in real testcontainers/PostgreSQL 16.
+- `docker compose up --build -d` + `/readyz` — **healthy**; `POST /ask`, `GET /ask/{id}/events`, `POST /ask/stream`, `GET /audit/{id}`, `POST /audit/{id}/replay` all respond correctly.
+- `uv.lock` is unchanged; no third-party dependency was added.
+
 ### Expected values
 
 - `SELECT count(*) FROM analytics.orders` -> **45964** (raw orders 50000; hidden for 562 soft-deleted customers: 4036).
@@ -195,7 +214,6 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
 
 ## 5. Next steps
 
-1. **Review and commit checkpoint for M3 Steps 1–4:** inspect `core/src/themis_core/orchestration/`, `core/src/themis_core/{sanitization,config,executor,__init__}.py`, `llm/src/themis_llm/{repair_prompts,__init__}.py`, `infra/app-db/migrations/001_audit.sql`, `apps/api/src/themis_api/migrations.py`, `tests/integration/{conftest,integration_support,test_audit_persistence_replay}.py`, `compose.yaml` and docs; rerun the checks above.
-2. **M3 Step 5 (next session):** add `orchestration/orchestrator.py`, turn `run_c0` into the C0 wrapper over the unified pipeline, implement the repair loop with injected-fault unit tests, and keep `themis_eval` on the shared path.
-3. **M3 Steps 6–7:** add API SSE/audit endpoints and startup migration wiring, then finish integration tests and the docs handoff. M4 pruning, M5 glossary, M6 cost rules and M7 UI remain untouched.
-4. **Later eval work:** extend `LLMResponse` with token usage (the audit schema already has nullable token columns), add confidence intervals / repeated runs, and measure repair/C3 lift when the unified orchestrator is live. The current C0 number is the baseline to beat.
+1. **Review and commit checkpoint for M3 Steps 1–7:** inspect all files listed above; rerun the checks above.
+2. **M4 (next milestone):** schema pruning, glossary integration, cost-gate EXPLAIN rules, and UI/presenter grounding.
+3. **Later eval work:** extend `LLMResponse` with token usage (the audit schema already has nullable token columns), add confidence intervals / repeated runs, and measure repair/C3 lift when the unified orchestrator is live. The current C0 number (83.3% strict/lenient, 100% valid SQL) is the baseline to beat.

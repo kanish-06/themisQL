@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Runtime configuration for the API skeleton.
+    """Runtime configuration for the API.
 
     The URLs embed role passwords, so they are kept as ``SecretStr`` and never logged.
     """
@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     app_database_url: SecretStr = Field(validation_alias="APP_DATABASE_URL")
     db_connect_timeout_seconds: int = Field(default=2, ge=1, le=30)
     ask_max_rows: int = Field(default=200, ge=1, le=10_000, validation_alias="ASK_MAX_ROWS")
+
+    # M3: repair loop settings
+    ask_repair_enabled: bool = Field(default=True, validation_alias="ASK_REPAIR_ENABLED")
+    ask_repair_wall_clock_seconds: float = Field(
+        default=60.0, gt=0, le=600, validation_alias="ASK_REPAIR_WALL_CLOCK_SECONDS"
+    )
 
 
 @lru_cache(maxsize=1)

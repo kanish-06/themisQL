@@ -11,11 +11,14 @@ from collections.abc import Callable
 from decimal import Decimal
 from functools import lru_cache
 from typing import Any
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from themis_core.executor import ExecutionError
 from themis_core.guardrails import GuardrailRejection
-from themis_core.pipeline import PipelineResult, PipelineStatus, run_c0
+from themis_core.orchestration.audit import AuditStore
+from themis_core.orchestration.events import EventSink
+from themis_core.pipeline import PipelineResult, PipelineStatus, run_c0, run_pipeline
 from themis_core.schema import SchemaIntrospectionError
 from themis_llm import (
     LLMClient,
@@ -46,6 +49,42 @@ class AskRequest(BaseModel):
         return stripped
 
 
+class AttemptResponse(BaseModel):
+    """One generation attempt included in the ask response."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    attempt_number: int
+    prompt_hash: str
+    raw_sql: str | None
+    validated_sql: str | None
+    failure_class: str | None
+    sanitized_error: str | None
+    guardrail_report: dict[str, Any] | None
+    latency_ms: float | None
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    sql_fingerprint: str | None
+    security_event: bool
+    llm_latency_ms: float | None
+    execution_latency_ms: float | None
+
+
+class EventResponse(BaseModel):
+    """One state machine transition event included in the ask response."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    seq: int
+    from_state: str | None
+    to_state: str
+    attempt_number: int | None
+    detail: str
+    security_event: bool
+    payload: dict[str, Any]
+    occurred_at: str
+
+
 class Provenance(BaseModel):
     """Deterministic metadata shown with every answer."""
 
@@ -63,7 +102,7 @@ class Provenance(BaseModel):
 
 
 class AskResponse(BaseModel):
-    """Structured ``/ask`` result including SQL, rows and provenance."""
+    """Structured ``/ask`` result including SQL, rows, provenance, and full lifecycle."""
 
     status: PipelineStatus | str
     question: str
@@ -80,6 +119,11 @@ class AskResponse(BaseModel):
     error: str | None = None
     error_code: str | None = None
     provenance: Provenance | None = None
+    request_id: str | None = None
+    terminal_state: str | None = None
+    attempts: list[AttemptResponse] = Field(default_factory=list)
+    events: list[EventResponse] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AskError(RuntimeError):
@@ -105,6 +149,12 @@ def get_c0_runner() -> C0Runner:
     return run_c0
 
 
+def get_pipeline_runner() -> C0Runner:
+    """Return the production M3 pipeline runner; tests override this dependency."""
+
+    return run_pipeline
+
+
 def run_ask(
     question: str,
     *,
@@ -112,16 +162,34 @@ def run_ask(
     max_rows: int,
     llm_client: LLMClient,
     runner: C0Runner | None = None,
+    config: Any = None,
+    request_id: str | None = None,
+    audit_store: AuditStore | None = None,
+    event_sink: EventSink | None = None,
+    repair: bool = False,
+    repair_wall_clock_seconds: float = 60.0,
 ) -> AskResponse:
-    """Run the C0 pipeline and map failures to a stable ``AskError``."""
+    """Run the pipeline and map failures to a stable ``AskError``."""
 
-    c0 = runner if runner is not None else run_c0
+    resolved_request_id = request_id or str(uuid4())
+
     try:
+        if config is None:
+            from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG
+
+            config = C0_REPAIR_CONFIG if repair else C0_CONFIG
+
+        c0 = runner if runner is not None else run_pipeline
         result = c0(
             question,
             target_database_url=target_database_url,
             llm_client=llm_client,
             max_rows=max_rows,
+            config=config,
+            request_id=resolved_request_id,
+            audit_store=audit_store,
+            event_sink=event_sink,
+            wall_clock_seconds=repair_wall_clock_seconds,
         )
     except LLMConfigurationError as exc:
         raise AskError(
@@ -171,8 +239,22 @@ def run_ask(
 
 def _to_response(result: PipelineResult) -> AskResponse:
     rows = [[_jsonable_cell(value) for value in row] for row in result.rows]
+
+    # Determine config string for provenance
+    is_c0 = (
+        result.config.schema_mode.value == "full_ddl"
+        and not result.config.glossary
+        and not result.config.cost_gate
+    )
+    if result.config.repair:
+        config_str = "c0_repair"
+    elif is_c0:
+        config_str = "c0"
+    else:
+        config_str = f"{result.config.schema_mode.value}"
+
     provenance = Provenance(
-        config="c0",
+        config=config_str,
         schema_mode=result.config.schema_mode.value,
         schema_fingerprint=result.schema_fingerprint,
         prompt_hash=result.prompt_hash,
@@ -184,6 +266,43 @@ def _to_response(result: PipelineResult) -> AskResponse:
             result.guardrail_report.to_dict() if result.guardrail_report is not None else None
         ),
     )
+
+    attempts_resp = []
+    for attempt in result.attempts:
+        attempts_resp.append(
+            AttemptResponse(
+                attempt_number=attempt.attempt_number,
+                prompt_hash=attempt.prompt_hash,
+                raw_sql=attempt.raw_sql,
+                validated_sql=attempt.validated_sql,
+                failure_class=attempt.failure_class.value if attempt.failure_class else None,
+                sanitized_error=attempt.sanitized_error,
+                guardrail_report=attempt.guardrail_report,
+                latency_ms=attempt.latency_ms,
+                prompt_tokens=attempt.prompt_tokens,
+                completion_tokens=attempt.completion_tokens,
+                sql_fingerprint=attempt.sql_fingerprint,
+                security_event=attempt.security_event,
+                llm_latency_ms=attempt.llm_latency_ms,
+                execution_latency_ms=attempt.execution_latency_ms,
+            )
+        )
+
+    events_resp = []
+    for event in result.events:
+        events_resp.append(
+            EventResponse(
+                seq=event.seq,
+                from_state=event.from_state.value if event.from_state else None,
+                to_state=event.to_state.value,
+                attempt_number=event.attempt_number,
+                detail=event.detail,
+                security_event=event.security_event,
+                payload=event.payload,
+                occurred_at=event.occurred_at.isoformat(),
+            )
+        )
+
     return AskResponse(
         status=result.status,
         question=result.question,
@@ -200,6 +319,11 @@ def _to_response(result: PipelineResult) -> AskResponse:
         error=result.error,
         error_code=result.error_code,
         provenance=provenance,
+        request_id=result.request_id,
+        terminal_state=result.terminal_state.value if result.terminal_state else None,
+        attempts=attempts_resp,
+        events=events_resp,
+        warnings=list(result.warnings),
     )
 
 

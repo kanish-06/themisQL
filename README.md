@@ -5,21 +5,18 @@ metric definitions and execution metadata behind every answer. The model is
 treated as an untrusted SQL generator; the surrounding validation, database
 sandbox and evaluation are deterministic engineering.
 
-This repository has completed **M0 (Foundations)** and **M1 (walking skeleton
-plus eval v0)**: a bootable local stack, a populated and documented target
-database, a hardened read-only role, the C0 full-DDL `POST /ask` path, and an
-execution-based eval harness with validated gold SQL and a recorded C0 baseline.
-M2 (Guardrails and Sandbox) is implemented locally: the pure AST guardrail
-engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor, wired
-C0/`/ask` provenance, a **216-case** labeled benign/adversarial corpus,
-Hypothesis property fuzzing and end-to-end PostgreSQL 16 sandbox tests.
-
-M3 Steps 1–4 are also implemented locally: the typed request-state machine and
-transition events, stage hooks, full failure taxonomy, bounded repair ledger,
-deterministic repair prompts, and the append-only app-db audit schema plus
-store/replay primitives. The unified orchestrator and API SSE/audit endpoints
-(Steps 5–7) are not wired yet, so the existing `/ask` remains the C0 path. The
-glossary, cost gate and frontend are still later milestones.
+This repository has completed **M0 (Foundations)**, **M1 (walking skeleton
+plus eval v0)**, **M2 (Guardrails and Sandbox)**, and **M3 (State Machine,
+Bounded Repair Loop, and Audit Store)**: a bootable local stack, a populated and
+documented target database, a hardened read-only role, the unified M3
+orchestration pipeline with bounded repair and audit persistence, SSE streaming
+endpoints (`POST /ask/stream`, `GET /ask/{id}/events`), audit inspection
+(`GET /audit/{id}`, `POST /audit/{id}/replay`), and an execution-based eval
+harness with validated gold SQL and recorded C0/M3 baselines. The pure AST
+guardrail engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor,
+a **216-case** labeled benign/adversarial corpus, Hypothesis property fuzzing,
+and end-to-end PostgreSQL 16 sandbox tests are all wired. The glossary, cost
+gate and frontend remain later milestones (M4–M7).
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -117,12 +114,12 @@ as Compose, and verify role privileges, timeout behavior, the golden aggregates
 and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
 unit tests and the integration job separately.
 
-Current local verification after M3 Steps 1–4: **498 non-integration tests
+Current local verification after M3 Steps 1–7: **525 non-integration tests
 passed** (28 integration tests deselected) and **28 PostgreSQL 16/audit
-integration tests passed** (498 deselected), with ruff format/check, mypy and
+integration tests passed** (525 deselected), with ruff format/check, mypy and
 `docker compose config --quiet` clean. The committed guardrail corpus still has
-**216 labeled cases** (107 allow / 109 reject). `uv.lock` is unchanged by M3
-Steps 1–4; no third-party dependency was added.
+**216 labeled cases** (107 allow / 109 reject). `uv.lock` is unchanged by M3;
+no third-party dependency was added.
 
 ### Seed determinism
 
@@ -168,15 +165,15 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
 ## Current scope notes
 
 - `app-db` enables pgvector and owns the M3 append-only `audit` schema. The API
-  startup lifespan will apply the same idempotent migrations in Step 6; the
-  schema/store/replay primitives exist but no audit HTTP endpoint exists yet.
+  startup lifespan applies idempotent migrations; the audit store and replay
+  primitives are fully wired.
 - `seed` supports one `small` preset. No `pg_dump` binary is committed; the
   generator is the source of truth. Deferred seed v1 traps are listed in
   `seed/data_card.md`.
-- C0 executes only guardrail-validated, AST-serialized SQL with injected/clamped
-  LIMIT. M2's corpus, property fuzzing and PostgreSQL 16 sandbox are complete;
-  M3 Steps 1–4 add the FSM/failure/repair/audit primitives, but the unified
-  orchestrator, repair wiring, SSE and audit endpoints are still pending. The
-  cost gate, glossary and frontend do not exist yet, so do not expose `/ask`
-  beyond localhost.
+- M3 executes only guardrail-validated, AST-serialized SQL with injected/clamped
+  LIMIT. The unified orchestrator, bounded repair loop, SSE streaming
+  (`POST /ask/stream`, `GET /ask/{id}/events`), audit inspection
+  (`GET /audit/{id}`, `POST /audit/{id}/replay`), and startup migrations are
+  complete. The cost gate, glossary and frontend (M4–M7) do not exist yet; do
+  not expose `/ask` beyond localhost.
 - `.env.example` values and the Compose defaults are for local development only.

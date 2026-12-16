@@ -32,11 +32,14 @@ and the full presenter are later milestones.
 - **`schema.py`** — introspects the curated `analytics` views and columns
   (names, types, comments) from `pg_catalog`, renders deterministic synthetic
   full DDL for C0, and exposes a SHA-256 schema fingerprint.
-- **`pipeline.py`** — `run_c0(...)`: full DDL → `LLMClient.generate` → guardrail
-  validation/rewrite → executor, returning validated SQL, rows, truncation,
-  latencies, schema/prompt hashes, guardrail report and policy rejection details.
-  Used by both `POST /ask` and the eval baseline runner. It remains the C0 path
-  until the unified orchestrator lands in M3 Step 5.
+- **`pipeline.py`** — `run_pipeline(...)`: full M3 unified orchestrator (FSM, stage
+  hooks, generation, validation, cost check, execution, presentation, bounded
+  repair loop, `INFRA` retries, event emission, audit persistence).
+  `run_c0(...)`: single-shot C0 preset (`repair=False`), full DDL →
+  `LLMClient.generate` → guardrail validation/rewrite → executor, returning
+  validated SQL, rows, truncation, latencies, schema/prompt hashes, guardrail
+  report and policy rejection details. Used by both `POST /ask` and the eval
+  baseline runner.
 - **`orchestration/`** — M3 primitives: typed `RunState`/`StateMachine` with a
   monotonic event `seq`, stage hooks (`TRIAGE`, full-DDL `CONTEXT_BUILD`,
   pass-through `COST_CHECK`, pass-through `PRESENT`), the `FailureClass` taxonomy,
@@ -55,10 +58,10 @@ both sqlglot and pglast verifying the parse cross-check and final output. The
 `ask_readonly` PostgreSQL role remains the authoritative DB-side boundary. The
 216-case corpus, Hypothesis property fuzzing and
 `tests/integration/test_guardrail_sandbox.py` cover the adversarial and
-end-to-end sandbox paths. Current local verification after M3 Steps 1–4:
-**498 non-integration tests** and **28 integration tests** pass (including six
-real app-db audit/replay tests); the committed guardrail corpus still has
-**216 labeled cases** (107 allow / 109 reject).
+end-to-end sandbox paths. Current local verification after M3 Steps 1–7:
+**525 non-integration tests** and **28 integration tests** pass (including 12
+real app-db orchestrator/audit/replay tests); the committed guardrail corpus
+still has **216 labeled cases** (107 allow / 109 reject).
 
 ## Example
 

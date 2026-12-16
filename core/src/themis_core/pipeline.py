@@ -1,56 +1,62 @@
-"""Shared C0 single-shot pipeline: full DDL -> LLM -> guardrails -> executor.
+"""Shared orchestration pipeline entry points.
 
-This is the production path used by ``POST /ask`` and by the evaluation runner.
-Candidate SQL must pass the pure AST guardrail engine before the hardened
-executor runs the AST-serialized, LIMIT-rewritten SQL.
+``run_pipeline`` is the M3 production path used by ``POST /ask`` and the
+evaluation runner. It runs the typed state machine, bounded repair loop, event
+stream and optional audit store. ``run_c0`` is the single-shot compatibility
+wrapper (``repair=False``) used by the frozen C0 baseline.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from themis_llm import LLMClient, build_c0_prompts
+from themis_llm import LLMClient
 
 from themis_core.config import C0_CONFIG, PipelineConfig
-from themis_core.executor import (
-    DEFAULT_MAX_ROWS,
-    ExecutionResult,
-    execute_readonly,
+from themis_core.executor import DEFAULT_MAX_ROWS, ExecutionResult
+from themis_core.guardrails import GuardrailReport
+from themis_core.orchestration.attempts import AttemptRecord
+from themis_core.orchestration.audit import AuditStore
+from themis_core.orchestration.events import EventSink, TransitionEvent
+from themis_core.orchestration.repair import (
+    DEFAULT_MAX_GENERATION_ATTEMPTS,
+    DEFAULT_REPAIR_WALL_CLOCK_SECONDS,
 )
-from themis_core.guardrails import (
-    GuardrailRejection,
-    GuardrailReport,
-    ValidatedSQL,
-    validate_sql,
+from themis_core.orchestration.stages import (
+    ContextBuilder,
+    CostCheckHook,
+    Presenter,
+    TriageHook,
 )
-from themis_core.role_settings import StatementTimeout, load_statement_timeout
-from themis_core.schema import (
-    SchemaSnapshot,
-    introspect_analytics,
-    render_full_ddl,
-    schema_fingerprint,
-)
+from themis_core.orchestration.state_machine import RunState
+from themis_core.role_settings import StatementTimeout
+from themis_core.schema import SchemaSnapshot
 
 ExecuteReadOnly = Callable[..., ExecutionResult]
 
 
 class PipelineStatus(StrEnum):
-    """Terminal outcomes possible in the C0 pipeline."""
+    """Legacy coarse terminal outcomes retained for API compatibility."""
 
     ANSWERED = "answered"
     NEEDS_CLARIFICATION = "needs_clarification"
     REJECTED_UNSAFE = "rejected_unsafe"
+    OUT_OF_SCOPE = "out_of_scope"
+    REJECTED_COST = "rejected_cost"
+    FAILED = "error"
 
 
 @dataclass(frozen=True, slots=True)
 class PipelineResult:
-    """One C0 generation plus execution, with provenance for the caller."""
+    """One orchestrated request plus provenance for the caller.
+
+    The legacy ``status`` field stays coarse for existing clients. New callers
+    should use ``terminal_state`` plus ``request_id``, ``attempts``, ``events``
+    and ``warnings`` for exact lifecycle information.
+    """
 
     question: str
     status: PipelineStatus
@@ -75,6 +81,74 @@ class PipelineResult:
     guardrail_report: GuardrailReport | None = None
     error: str | None = None
     error_code: str | None = None
+    request_id: str = ""
+    terminal_state: RunState | None = None
+    attempts: tuple[AttemptRecord, ...] = ()
+    events: tuple[TransitionEvent, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+C0Runner = Callable[..., PipelineResult]
+
+
+def run_pipeline(
+    question: str,
+    *,
+    target_database_url: str,
+    llm_client: LLMClient,
+    config: PipelineConfig = C0_CONFIG,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    statement_timeout: StatementTimeout | str | None = None,
+    schema_snapshot: SchemaSnapshot | None = None,
+    execute: ExecuteReadOnly | None = None,
+    request_id: str | None = None,
+    audit_store: AuditStore | None = None,
+    event_sink: EventSink | None = None,
+    triage: TriageHook | None = None,
+    context_builder: ContextBuilder | None = None,
+    cost_check: CostCheckHook | None = None,
+    presenter: Presenter | None = None,
+    max_generation_attempts: int = DEFAULT_MAX_GENERATION_ATTEMPTS,
+    wall_clock_seconds: float = DEFAULT_REPAIR_WALL_CLOCK_SECONDS,
+    infra_max_attempts: int = 3,
+    infra_base_backoff_seconds: float = 0.25,
+    sleep: Callable[[float], None] | None = None,
+    repair_clock: Callable[[], float] | None = None,
+) -> PipelineResult:
+    """Run the unified M3 pipeline for one question.
+
+    Imports the orchestrator lazily so ``pipeline`` remains the public result
+    model module without a circular import at load time.
+    """
+
+    from themis_core.orchestration.orchestrator import run_orchestrated
+
+    kwargs: dict[str, Any] = {}
+    if sleep is not None:
+        kwargs["sleep"] = sleep
+    return run_orchestrated(
+        question,
+        target_database_url=target_database_url,
+        llm_client=llm_client,
+        config=config,
+        max_rows=max_rows,
+        statement_timeout=statement_timeout,
+        schema_snapshot=schema_snapshot,
+        execute=execute,
+        request_id=request_id,
+        audit_store=audit_store,
+        event_sink=event_sink,
+        triage=triage,
+        context_builder=context_builder,
+        cost_check=cost_check,
+        presenter=presenter,
+        max_generation_attempts=max_generation_attempts,
+        wall_clock_seconds=wall_clock_seconds,
+        infra_max_attempts=infra_max_attempts,
+        infra_base_backoff_seconds=infra_base_backoff_seconds,
+        repair_clock=repair_clock,
+        **kwargs,
+    )
 
 
 def run_c0(
@@ -86,117 +160,22 @@ def run_c0(
     statement_timeout: StatementTimeout | str | None = None,
     schema_snapshot: SchemaSnapshot | None = None,
     execute: ExecuteReadOnly | None = None,
+    request_id: str | None = None,
+    audit_store: AuditStore | None = None,
+    event_sink: EventSink | None = None,
 ) -> PipelineResult:
-    """Run the C0 baseline for one question through the guardrail engine.
+    """Run the frozen C0 preset: one generation and no repair loop."""
 
-    The LLM's candidate SQL is validated and rewritten purely in memory; only the
-    resulting ``ValidatedSQL`` reaches the executor. Policy rejections return a
-    ``REJECTED_UNSAFE`` result with a structured error, code and report. The
-    evaluation runner may pass a prebuilt ``schema_snapshot``.
-    """
-
-    if not question.strip():
-        raise ValueError("question must not be empty")
-    if max_rows < 1:
-        raise ValueError("max_rows must be at least 1")
-
-    started = time.perf_counter()
-    snapshot = schema_snapshot or introspect_analytics(target_database_url)
-    ddl = render_full_ddl(snapshot)
-    fingerprint = schema_fingerprint(snapshot)
-    timeout = (
-        statement_timeout
-        if isinstance(statement_timeout, StatementTimeout)
-        else load_statement_timeout(statement_timeout)
-    )
-
-    request = build_c0_prompts(question, ddl)
-    prompt_hash = _hash_prompt(request.system_prompt, request.user_prompt)
-
-    llm_started = time.perf_counter()
-    response = llm_client.generate(request)
-    llm_latency_ms = (time.perf_counter() - llm_started) * 1000.0
-
-    common: dict[str, Any] = {
-        "question": question,
-        "tables_used": tuple(response.tables_used),
-        "assumptions": tuple(response.assumptions),
-        "llm_latency_ms": llm_latency_ms,
-        "schema_fingerprint": fingerprint,
-        "prompt_hash": prompt_hash,
-        "model": str(getattr(llm_client, "model", "unknown")),
-        "base_url_host": str(getattr(llm_client, "base_url_host", "unknown")),
-        "config": C0_CONFIG,
-        "statement_timeout": timeout.raw,
-        "max_rows": max_rows,
-    }
-
-    if response.sql is None:
-        return PipelineResult(
-            status=PipelineStatus.NEEDS_CLARIFICATION,
-            sql=None,
-            columns=(),
-            rows=(),
-            truncated=False,
-            row_count=0,
-            execution_latency_ms=None,
-            total_latency_ms=(time.perf_counter() - started) * 1000.0,
-            **common,
-        )
-
-    try:
-        validated: ValidatedSQL = validate_sql(
-            response.sql,
-            snapshot,
-            max_rows=max_rows,
-        )
-    except GuardrailRejection as exc:
-        return PipelineResult(
-            status=PipelineStatus.REJECTED_UNSAFE,
-            sql=response.sql,
-            validated_sql=None,
-            guardrail_report=exc.report,
-            error=exc.message,
-            error_code=exc.code.value,
-            columns=(),
-            rows=(),
-            truncated=False,
-            row_count=0,
-            execution_latency_ms=None,
-            total_latency_ms=(time.perf_counter() - started) * 1000.0,
-            **common,
-        )
-
-    executor = execute if execute is not None else execute_readonly
-    execution = executor(
-        target_database_url,
-        validated,
+    return run_pipeline(
+        question,
+        target_database_url=target_database_url,
+        llm_client=llm_client,
+        config=C0_CONFIG,
         max_rows=max_rows,
-        statement_timeout=timeout,
+        statement_timeout=statement_timeout,
+        schema_snapshot=schema_snapshot,
+        execute=execute,
+        request_id=request_id,
+        audit_store=audit_store,
+        event_sink=event_sink,
     )
-
-    return PipelineResult(
-        status=PipelineStatus.ANSWERED,
-        sql=validated.sql,
-        validated_sql=validated.sql,
-        guardrail_report=validated.report,
-        error=None,
-        error_code=None,
-        columns=execution.columns,
-        rows=execution.rows,
-        truncated=execution.truncated,
-        row_count=execution.row_count,
-        execution_latency_ms=execution.elapsed_ms,
-        total_latency_ms=(time.perf_counter() - started) * 1000.0,
-        **common,
-    )
-
-
-def _hash_prompt(system_prompt: str, user_prompt: str) -> str:
-    canonical = json.dumps(
-        {"system_prompt": system_prompt, "user_prompt": user_prompt},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

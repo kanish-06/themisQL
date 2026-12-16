@@ -1,10 +1,12 @@
-"""C0 baseline runner for the execution-based evaluation harness.
+"""Execution-based evaluation runner.
 
-The runner calls :func:`themis_core.pipeline.run_c0` for every case, executes
-each gold SQL on the same read-only snapshot and compares predicted and gold
-result sets with the shared comparator. The production LLM client writes every
-response to its on-disk cache, so reruns with the same prompt and provider hash
-do not call the model again.
+The runner calls the shared M3 orchestrator for every case, executes each gold
+SQL on the same read-only snapshot and compares predicted and gold result sets
+with the shared comparator. The default remains the frozen single-shot C0 preset;
+``PipelineConfig.c0_repair()`` enables the bounded repair loop for an optional
+comparison run. The production LLM client writes every response to its on-disk
+cache, so reruns with the same prompt and provider hash do not call the model
+again.
 
 Both predicted and gold SQL are guardrail-validated before the hardened
 read-only executor runs the AST-serialized SQL.
@@ -17,9 +19,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from themis_core.config import C0_CONFIG, PipelineConfig
 from themis_core.executor import DEFAULT_MAX_ROWS, ExecutionResult, execute_readonly
 from themis_core.guardrails import validate_sql
-from themis_core.pipeline import PipelineResult, PipelineStatus, run_c0
+from themis_core.pipeline import PipelineResult, PipelineStatus, run_pipeline
 from themis_core.role_settings import StatementTimeout, load_statement_timeout
 from themis_core.schema import SchemaSnapshot, introspect_analytics, schema_fingerprint
 from themis_llm import LLMClient
@@ -71,10 +74,12 @@ def run_baseline(
     max_rows: int = DEFAULT_MAX_ROWS,
     statement_timeout: StatementTimeout | str | None = None,
     schema_snapshot: SchemaSnapshot | None = None,
-    runner: C0Runner = run_c0,
+    config: PipelineConfig = C0_CONFIG,
+    repair_wall_clock_seconds: float = 60.0,
+    runner: C0Runner = run_pipeline,
     execute: ExecuteGoldSql = execute_readonly,
 ) -> BaselineRun:
-    """Run the C0 pipeline over ``cases`` and compare against gold SQL."""
+    """Run the shared pipeline over ``cases`` and compare against gold SQL."""
 
     if max_rows < 1:
         raise ValueError("max_rows must be at least 1")
@@ -95,6 +100,8 @@ def run_baseline(
             snapshot=snapshot,
             timeout=timeout,
             max_rows=max_rows,
+            config=config,
+            repair_wall_clock_seconds=repair_wall_clock_seconds,
             runner=runner,
             execute=execute,
         )
@@ -102,7 +109,7 @@ def run_baseline(
     )
     summary = summarize_results(results)
     provenance = ReportProvenance(
-        config="C0 (full_ddl, glossary=off, repair=off, cost_gate=off)",
+        config=_config_label(config),
         cases_file=str(cases_file),
         split=split.value if split is not None else "all",
         model=str(getattr(llm_client, "model", "unknown")),
@@ -112,6 +119,22 @@ def run_baseline(
         max_rows=max_rows,
     )
     return BaselineRun(results=results, summary=summary, provenance=provenance)
+
+
+def _config_label(config: PipelineConfig) -> str:
+    if config is C0_CONFIG or (
+        not config.repair
+        and not config.glossary
+        and not config.cost_gate
+        and config.schema_mode.value == "full_ddl"
+    ):
+        return "C0 (full_ddl, glossary=off, repair=off, cost_gate=off)"
+    return (
+        f"C0+repair (schema={config.schema_mode.value}, "
+        f"glossary={'on' if config.glossary else 'off'}, "
+        f"repair={'on' if config.repair else 'off'}, "
+        f"cost_gate={'on' if config.cost_gate else 'off'})"
+    )
 
 
 def summarize_results(results: Sequence[CaseResult]) -> BaselineSummary:
@@ -159,6 +182,8 @@ def _run_case(
     snapshot: SchemaSnapshot,
     timeout: StatementTimeout,
     max_rows: int,
+    config: PipelineConfig,
+    repair_wall_clock_seconds: float,
     runner: C0Runner,
     execute: ExecuteGoldSql,
 ) -> CaseResult:
@@ -186,6 +211,8 @@ def _run_case(
             statement_timeout=timeout,
             schema_snapshot=snapshot,
             execute=execute,
+            config=config,
+            wall_clock_seconds=repair_wall_clock_seconds,
         )
     except Exception as exc:
         return _error_result(case, f"{type(exc).__name__}: {_detail(exc)}")
