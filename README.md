@@ -8,26 +8,27 @@ sandbox and evaluation are deterministic engineering.
 This repository has completed **M0 (Foundations)**, **M1 (walking skeleton
 plus eval v0)**, **M2 (Guardrails and Sandbox)**, **M3 (State Machine,
 Bounded Repair Loop, and Audit Store)**, **M4 (Schema Index and Pruning)**,
-**M5 (Metric Glossary and Conformance)**, and **M6 (Cost & Latency Gate)**: a
-bootable local stack, a populated and documented target database, a hardened
-read-only role, the unified M3 orchestration pipeline with bounded repair and
-audit persistence, SSE streaming endpoints (`POST /ask/stream`,
-`GET /ask/{id}/events`), audit inspection (`GET /audit/{id}`,
-`POST /audit/{id}/replay`), schema index with hybrid BM25+vector retrieval and
-FK-graph pruning, schema drift detection, C1 eval with `recall@k`, a recorded
-C1 baseline, versioned semantic catalogs (7 metrics, 6 dimensions, 10 tables,
-10 examples), C2 glossary-aware context + AST conformance/repair, an offline CI
-semantic linter, and the M6 read-only `EXPLAIN (FORMAT JSON)` cost gate with
-Green/Yellow/Red rules, `C3` (pruned + glossary + bounded repair + cost gate),
-`explain_summary` JSONB audit persistence and real-PostgreSQL cost-gate
-integration tests. The pure AST guardrail engine, AST-serialized LIMIT
-rewriting, `ValidatedSQL`-only executor, a **216-case** labeled
-benign/adversarial corpus, Hypothesis property fuzzing, and end-to-end
-PostgreSQL 16 sandbox tests are all wired. **M7 Steps 1–3** (deterministic
-presenter grounding, `answer_payload` audit persistence, and unified typed API
-contracts with `GET /ask/{id}`, `POST /ask/{id}/replay`, `C0`–`C3` selection and
-local Next.js CORS) are delivered locally; the Next.js frontend (Steps 4–5)
-remains a later milestone.
+**M5 (Metric Glossary and Conformance)**, **M6 (Cost & Latency Gate)**, and
+**M7 (Presenter Grounding, Web Frontend & Final Evaluation)**: a bootable local
+stack, a populated and documented target database, a hardened read-only role,
+the unified M3 orchestration pipeline with bounded repair and audit persistence,
+SSE streaming endpoints (`POST /ask/stream`, `GET /ask/{id}/events`), audit
+inspection (`GET /audit/{id}`, `POST /audit/{id}/replay`), schema index with
+hybrid BM25+vector retrieval and FK-graph pruning, schema drift detection, C1
+eval with `recall@k`, a recorded C1 baseline, versioned semantic catalogs (7
+metrics, 6 dimensions, 10 tables, 10 examples), C2 glossary-aware context + AST
+conformance/repair, an offline CI semantic linter, the M6 read-only `EXPLAIN
+(FORMAT JSON)` cost gate with Green/Yellow/Red rules, `C3` (pruned + glossary +
+bounded repair + cost gate), `explain_summary` JSONB audit persistence, and
+real-PostgreSQL cost-gate integration tests. **M7** adds deterministic grounded
+summaries with programmatic numeric/entity verification, typed full-provenance
+responses for `POST /ask`, `/ask/stream`, `GET /ask/{id}`, SSE and
+`POST /ask/{id}/replay`, `config: "c0"|"c1"|"c2"|"c3"` selection, CORS for
+`http://localhost:3000`, and a working Next.js + TypeScript + Tailwind frontend
+with live pipeline timeline, provenance drawer, and replay button. The pure AST
+guardrail engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor,
+a **216-case** labeled benign/adversarial corpus, Hypothesis property fuzzing,
+and end-to-end PostgreSQL 16 sandbox tests are all wired.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -130,14 +131,14 @@ as Compose, and verify role privileges, timeout behavior, the golden aggregates
 and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
 unit tests and the integration job separately.
 
-Current local verification after M6 Steps 1–6: **703 non-integration tests
-passed** (52 integration tests deselected), **52 integration tests passed**
-against real PostgreSQL 16 testcontainers (Docker socket available), `uv run
-python -m themis_core.semantic.linter` passes (3 catalogs, 10 examples, 12 eval
-cases), `uv run pytest seed/tests/test_generator.py -q` passes (5 tests), and
-ruff format/check (147 files) and mypy (134 source files) are clean. The
-committed guardrail corpus still has **216 labeled cases** (107 allow / 109
-reject). `uv.lock` is unchanged through M6; no third-party dependency was added.
+Current local verification after M7: **717 non-integration tests passed** (54
+integration tests deselected), **54 integration tests passed** against real
+PostgreSQL 16 testcontainers (Docker socket available), `uv run python -m
+themis_core.semantic.linter` passes (3 catalogs, 10 examples, 12 eval cases),
+`uv run pytest seed/tests/test_generator.py -q` passes (5 tests), and ruff
+format/check (155 files) and mypy (142 source files) are clean. The committed
+guardrail corpus still has **216 labeled cases** (107 allow / 109 reject).
+`uv.lock` is unchanged through M7; no third-party dependency was added.
 
 ### Seed determinism
 

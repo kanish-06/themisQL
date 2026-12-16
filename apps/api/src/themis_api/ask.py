@@ -341,6 +341,7 @@ def run_ask(
             event_sink=event_sink,
             wall_clock_seconds=repair_wall_clock_seconds,
             drift_check=drift_check,
+            app_database_url=app_database_url,
         )
     except LLMConfigurationError as exc:
         raise AskError(

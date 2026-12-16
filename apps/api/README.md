@@ -1,7 +1,9 @@
 # themisQL API
 
-FastAPI application for the C0 walking skeleton. M1 Part B adds `POST /ask`; the
-guardrail engine, state machine, audit store and frontend are later milestones.
+FastAPI application with the complete M7 pipeline: unified orchestration,
+bounded repair, audit persistence, SSE streaming, grounded presenter, and typed
+`C0`–`C3` config selection. The Next.js frontend (in `apps/web/`) consumes
+these endpoints.
 
 ## Endpoints
 

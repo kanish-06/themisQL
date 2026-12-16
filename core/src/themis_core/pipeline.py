@@ -184,6 +184,7 @@ def run_c0(
     request_id: str | None = None,
     audit_store: AuditStore | None = None,
     event_sink: EventSink | None = None,
+    app_database_url: str | None = None,
 ) -> PipelineResult:
     """Run the frozen C0 preset: one generation and no repair loop."""
 
@@ -199,4 +200,5 @@ def run_c0(
         request_id=request_id,
         audit_store=audit_store,
         event_sink=event_sink,
+        app_database_url=app_database_url,
     )

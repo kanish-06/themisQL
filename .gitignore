@@ -21,6 +21,7 @@ htmlcov/
 node_modules/
 .next/
 out/
+tsconfig.tsbuildinfo
 
 # Generated seed dumps
 seed/pg_dump/*.dump

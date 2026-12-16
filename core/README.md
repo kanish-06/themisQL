@@ -3,8 +3,9 @@
 `themis_core` holds the deterministic modules around the untrusted SQL generator:
 the pure AST guardrail engine, hardened read-only executor, schema introspection,
 C0/C1/C2/C3 pipeline orchestration, M3 repair/audit primitives, M4 schema
-indexing/pruning, the M5 semantic catalog/resolver/conformance/linter, and the
-M6 EXPLAIN cost gate. The full presenter (M7) is a later milestone.
+indexing/pruning, the M5 semantic catalog/resolver/conformance/linter, the M6
+EXPLAIN cost gate, and the M7 grounded presenter with deterministic summary
+verification and metric bindings provenance.
 
 ## Modules
 
@@ -62,7 +63,7 @@ M6 EXPLAIN cost gate. The full presenter (M7) is a later milestone.
 - **`orchestration/`** — M3 primitives: typed `RunState`/`StateMachine` with a
   monotonic event `seq`, stage hooks (`TRIAGE`, full-DDL/pruned/glossary-aware
   `CONTEXT_BUILD`, cost check with `PassThroughCostCheck` or `CostGateStage`,
-  pass-through `PRESENT`), the `FailureClass` taxonomy, shared three-generation
+  grounded `PRESENT`), the `FailureClass` taxonomy, shared three-generation
   repair ledger with wall-clock and normalized-AST duplicate checks,
   attempt/audit records, `PostgresAuditStore` and replay. When
   `app_database_url` is supplied, `run_pipeline` selects
@@ -75,6 +76,14 @@ M6 EXPLAIN cost gate. The full presenter (M7) is a later milestone.
   `REJECTED_COST` (`error_code="cost_red"`). `explain_summary` JSONB is
   persisted on `audit.attempts` and `audit.outcomes` by
   `003_cost_summary.sql` and exposed on `PipelineResult`.
+- **`presenter/`** — M7 grounded presenter (`GroundedPresenter`) with
+  deterministic summary generation and programmatic grounding verification
+  (`verify_grounding`). Checks numeric claims against execution rows and entity
+  references against schema; ungrounded summaries are dropped with
+  `summary_grounding_failed` warning. Produces structured `GroundingReport`
+  (`passed`, `summary_retained`, `numbers_checked`, `entities_checked`,
+  `issues`) and serializes `MetricBindings` for the provenance drawer via
+  `metric_bindings_to_dict`.
 - **`semantic/`** — M5 versioned catalogs (`themis_core.semantic.loader`) with
   Pydantic-validated `glossary.yaml`/`tables.yaml`/`examples.yaml`, deterministic
   metric/entity resolver (`resolver.py`), AST conformance checker
@@ -99,14 +108,16 @@ validation (one `VALIDATE` transition per generation attempt) and can trigger
 the bounded `POLICY_SCOPE` repair path. The M6 cost gate plans only
 guardrail-validated SQL with read-only, non-`ANALYZE` `EXPLAIN (FORMAT JSON)`
 and rolls back unconditionally; Yellow plans still execute normally with
-warnings and no reduced timeout. The `ask_readonly` PostgreSQL role remains the
-authoritative DB-side boundary. The 216-case corpus, Hypothesis property
-fuzzing and `tests/integration/test_guardrail_sandbox.py` cover the
-adversarial and end-to-end sandbox paths. Current local verification after M6:
-**703 non-integration tests** pass with **52 integration tests deselected**;
-**52 integration tests** pass on a Docker host with real PostgreSQL 16
+warnings and no reduced timeout. The M7 grounded presenter verifies every
+numeric claim in the summary against execution rows; ungrounded summaries are
+replaced with a safe fallback and flagged. The `ask_readonly` PostgreSQL role
+remains the authoritative DB-side boundary. The 216-case corpus, Hypothesis
+property fuzzing and `tests/integration/test_guardrail_sandbox.py` cover the
+adversarial and end-to-end sandbox paths. Current local verification after M7:
+**717 non-integration tests** pass with **54 integration tests deselected**;
+**54 integration tests** pass on a Docker host with real PostgreSQL 16
 testcontainers, `python -m themis_core.semantic.linter` passes, and ruff/mypy
-(134 source files) are clean. The committed guardrail corpus still has
+(142 source files) are clean. The committed guardrail corpus still has
 **216 labeled cases** (107 allow / 109 reject).
 
 ## Example
@@ -137,6 +148,7 @@ uv run pytest -m integration tests/integration/test_readonly_executor.py \
   tests/integration/test_schema_introspection.py \
   tests/integration/test_audit_persistence_replay.py \
   tests/integration/test_semantic_conformance_c2.py \
-  tests/integration/test_cost_gate.py -q
+  tests/integration/test_cost_gate.py \
+  tests/integration/test_presenter_api_e2e.py -q
 uv run ruff format --check . && uv run ruff check . && uv run mypy
 ```

@@ -4,7 +4,7 @@ _Updated 2026-12-16. Fresh-session handoff: no chat history is needed._
 
 ## 1. Status
 
-**M0, M1, M2, M3, M4, M5 and M6 are complete locally.** M5 completes the versioned semantic catalogs, glossary-aware C2 prompt context, AST conformance checking/repair and the offline semantic linter. **M6 (Cost & Latency Gate) is complete locally:** the `EXPLAIN (FORMAT JSON)` plan parser, read-only explainer, cost rules/thresholds, `CostGateStage`, `C3_CONFIG`, orchestrator cost-gate wiring, `003_cost_summary.sql` audit persistence, `themis-eval --config c3`, real-PostgreSQL integration tests and documentation are done. **M7 (Next.js frontend and presenter grounding) is next.** The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
+**M0, M1, M2, M3, M4, M5, M6 and M7 are complete locally.** M5 completes the versioned semantic catalogs, glossary-aware C2 prompt context, AST conformance checking/repair and the offline semantic linter. **M6 (Cost & Latency Gate) is complete locally:** the `EXPLAIN (FORMAT JSON)` plan parser, read-only explainer, cost rules/thresholds, `CostGateStage`, `C3_CONFIG`, orchestrator cost-gate wiring, `003_cost_summary.sql` audit persistence, `themis-eval --config c3`, real-PostgreSQL integration tests and documentation are done. **M7 (Presenter Grounding, Web Frontend & Final Evaluation) is complete locally:** deterministic grounded presenter with programmatic numeric/entity verification, append-only `answer_payload` JSONB persistence, unified typed API contracts (`POST /ask`, `POST /ask/stream`, `GET /ask/{id}`, `POST /ask/{id}/replay`, `GET /ask/{id}/events`, `GET /audit/{id}`, `POST /audit/{id}/replay`), `C0`–`C3` config selection, CORS for local Next.js, and a working Next.js + TypeScript + Tailwind frontend with live SSE pipeline timeline, provenance drawer, replay button, and clarification/unsafe/cost state handling. The LLM provider is OpenAI-compatible with Gemini's free tier as the default target; see the provider caveats below.
 
 ### M1 Part A delivered (committed as `3219a83`)
 
@@ -376,3 +376,36 @@ CI (`.github/workflows/ci.yml`) runs the same quality commands in `quality` and 
   - `uv run mypy` — **no issues found in 141 source files**.
   - `uv.lock` unchanged; no third-party dependency added and no state-changing git commands run.
 - **Remaining M7 work:** Step 4/5 Next.js App Router frontend under `apps/web` (ask workspace, live SSE timeline, results/export, provenance drawer, replay, clarification/unsafe/cost states), then Step 6 end-to-end API+presenter integration test under `tests/integration/`, frontend build/type checks, `apps/web/README.md` and final docs/quality gate.
+
+---
+
+### M7 Presenter Grounding, Web Frontend and Final Evaluation — Steps 4–6 delivered locally (uncommitted)
+
+- **Step 4 — Next.js App Router frontend (`apps/web/`):**
+  - Added `apps/web` with Next.js 16 (App Router), TypeScript strict, Tailwind CSS and minimal dependencies. Pages: `/` (ask workspace) with live SSE pipeline timeline, results table, provenance drawer (validated SQL, metric bindings, explain summary, attempts/events), and one-click "Replay Without LLM" button. State handling for `answered`, `needs_clarification`, `rejected_unsafe`, `rejected_cost`, `out_of_scope` and `error` terminal states.
+  - Components: `AskWorkspace`, `PipelineTimeline` (live `transition` frames → stage cards), `ResultsTable`, `ProvenanceDrawer`, `ReplayButton`, `ClarificationChips`, `ErrorBanner`. SSE client in `lib/sse.ts` parses `transition`/`result`/`error` frames, normalizes lowercase `RunState` values from the API (`received`, `triage`, `context_build`, `generate`, `validate`, `cost_check`, `execute`, `present`, `done`, `done_with_warnings`, `needs_clarification`, `out_of_scope`, `rejected_unsafe`, `rejected_cost`, `failed_unrepairable`).
+  - API client in `lib/api.ts` with `streamAsk`, `getAsk`, `replayAsk`, `postAsk`; `NEXT_PUBLIC_API_BASE_URL` defaults to `http://localhost:8000`.
+  - CORS pre-configured in API for `http://localhost:3000`/`http://127.0.0.1:3000`.
+
+- **Step 5 — end-to-end API + presenter integration test (`tests/integration/test_presenter_api_e2e.py`):**
+  - `test_ask_get_persists_grounded_payload_and_replay_skips_llm`: full C2 run (pruned schema + glossary) with deterministic fake LLM returning net revenue SQL; asserts grounded summary contains `net_revenue`, `grounding.passed=true`, `provenance.config="C2"`, `provenance.metric_bindings.metrics[0].id="net_revenue"`, persisted `answer_payload` JSONB round-trip via `GET /ask/{id}`, and one-click replay re-executes without LLM (`llm.calls` unchanged).
+  - `test_ask_stream_sse_emits_transitions_typed_result_and_persisted_get`: C2 SSE run; asserts SSE `transition` frames emit the exact state sequence (`received` → `triage` → `context_build` → `generate` → `validate` → `cost_check` → `execute` → `present` → `done`), terminal `result` frame matches the typed `AskResponse` contract, persisted `GET /ask/{id}` reconstructs the same payload, and replay works.
+
+- **Step 6 — final docs and complete quality gate:**
+  - Updated `README.md`, `apps/api/README.md`, `apps/web/README.md`, `core/README.md` and this file with M7 deliverables, setup/run commands for `apps/web` + `apps/api`, `C0`–`C3` config selector details, and final test counts.
+  - **Final checks that passed locally (M7 complete):**
+    - `uv run pytest seed/tests/test_generator.py -q` — **5 passed**.
+    - `uv run python -m themis_core.semantic.linter` — **passed: 3 catalogs, 10 examples, 12 eval cases checked**.
+    - `uv run ruff format --check .` — **155 files already formatted**.
+    - `uv run ruff check .` — **All checks passed**.
+    - `uv run mypy` — **no issues in 142 source files**.
+    - `uv run pytest -m "not integration" -q` — **717 passed, 54 deselected**.
+    - `npm --prefix apps/web run typecheck` — **passed**.
+    - `npm --prefix apps/web run build` — **passed** (Next.js 16 Turbopack production build).
+    - `uv run pytest -m integration -q` — **54 passed, 717 deselected** against real PostgreSQL 16 testcontainers (Docker socket available).
+    - `git diff --stat -- uv.lock` — empty; no state-changing git commands run and no third-party dependency added.
+
+## 5. Next steps
+
+1. **Review and commit checkpoint for M7:** inspect all files listed above; rerun the quality gate above.
+2. **Optional future work:** extend `LLMResponse` with token usage (audit schema already has nullable token columns), add confidence intervals / repeated runs to eval, and measure repair/C3 lift when the unified orchestrator is live. The current C0 number (83.3% strict/lenient, 100% valid SQL) is the baseline to beat.
