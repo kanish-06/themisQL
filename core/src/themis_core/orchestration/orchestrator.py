@@ -38,6 +38,7 @@ from themis_core.executor import (
     execute_readonly,
 )
 from themis_core.guardrails import GuardrailRejection, GuardrailReport, ValidatedSQL, validate_sql
+from themis_core.index import check_drift_pre_execution
 from themis_core.orchestration.attempts import AttemptRecord
 from themis_core.orchestration.audit import (
     AuditOutcomeRecord,
@@ -72,7 +73,7 @@ from themis_core.orchestration.stages import (
     execution_presentation_input,
 )
 from themis_core.orchestration.state_machine import RunState, StateMachine
-from themis_core.pipeline import PipelineResult, PipelineStatus
+from themis_core.pipeline import DriftCheckConfig, PipelineResult, PipelineStatus
 from themis_core.role_settings import StatementTimeout, load_statement_timeout
 from themis_core.schema import SchemaSnapshot
 
@@ -104,6 +105,7 @@ def run_orchestrated(
     infra_base_backoff_seconds: float = DEFAULT_INFRA_BASE_BACKOFF_SECONDS,
     sleep: Callable[[float], None] = time.sleep,
     repair_clock: Callable[[], float] | None = None,
+    drift_check: DriftCheckConfig | None = None,
 ) -> PipelineResult:
     """Run one question through the full M3 orchestration pipeline."""
 
@@ -136,6 +138,23 @@ def run_orchestrated(
     base_url_host = str(getattr(llm_client, "base_url_host", "unknown"))
 
     triage_decision = triage_hook(question)
+
+    # Schema drift check (pre-execution) for PRUNED mode
+    drift_warnings: list[str] = []
+    if drift_check is not None and drift_check.app_database_url and drift_check.check_pre_execution:
+        drift_result = check_drift_pre_execution(
+            target_database_url,
+            drift_check.app_database_url,
+            schema_mode=config.schema_mode.value,
+        )
+        if drift_result.is_drifted:
+            warning = f"Schema drift detected: {drift_result.message}"
+            drift_warnings.append(warning)
+            if drift_check.fail_on_drift:
+                from themis_core.index import DriftError
+
+                raise DriftError(warning)
+
     if triage_decision.kind is not TriageKind.DATA_QUESTION:
         terminal = (
             RunState.NEEDS_CLARIFICATION
@@ -194,6 +213,7 @@ def run_orchestrated(
             error=triage_decision.detail or None,
             error_code=None,
             warnings=(),
+            drift_warnings=(),
         )
 
     context = context_hook(question)
@@ -322,6 +342,7 @@ def run_orchestrated(
                 error=failure.sanitized_error,
                 error_code=error_code,
                 warnings=(),
+                drift_warnings=(),
             )
 
         llm_latency_ms = (time.perf_counter() - llm_started) * 1000.0
@@ -369,6 +390,7 @@ def run_orchestrated(
                 error=None,
                 error_code=None,
                 warnings=(),
+                drift_warnings=(),
             )
 
         if ledger.is_duplicate(raw_sql):
@@ -424,6 +446,7 @@ def run_orchestrated(
                 error=duplicate.sanitized_error,
                 error_code="duplicate_sql_attempt",
                 warnings=(),
+                drift_warnings=(),
             )
 
         sql_fingerprint = ledger.record_attempt(attempt_number, raw_sql)
@@ -492,6 +515,7 @@ def run_orchestrated(
                     error=failure.sanitized_error,
                     error_code=failure.error_code,
                     warnings=(),
+                    drift_warnings=(),
                 )
 
             decision = ledger.reserve_repair(failure, attempt_number=attempt_number)
@@ -545,6 +569,7 @@ def run_orchestrated(
                 error=failure.sanitized_error,
                 error_code=failure.error_code,
                 warnings=(),
+                drift_warnings=(),
             )
 
         assert isinstance(validated, ValidatedSQL)
@@ -621,6 +646,7 @@ def run_orchestrated(
                 error=failure.sanitized_error,
                 error_code=None,
                 warnings=(),
+                drift_warnings=(),
             )
 
         machine.transition(
@@ -714,6 +740,7 @@ def run_orchestrated(
                 error=failure.sanitized_error,
                 error_code=failure.error_code,
                 warnings=(),
+                drift_warnings=(),
             )
 
         execution_latency_total += execution.elapsed_ms
@@ -780,6 +807,7 @@ def run_orchestrated(
             error=None,
             error_code=None,
             warnings=tuple(warnings),
+            drift_warnings=tuple(drift_warnings),
         )
 
 
@@ -889,9 +917,12 @@ def _finish(
     error: str | None,
     error_code: str | None,
     warnings: tuple[str, ...],
+    drift_warnings: tuple[str, ...] = (),
 ) -> PipelineResult:
     total_latency_ms = (time.perf_counter() - started) * 1000.0
     security_event = any(event.security_event for event in machine.events)
+    # Combine regular warnings with drift warnings
+    all_warnings = tuple(warnings) + tuple(drift_warnings)
     audit.finish_request(
         AuditOutcomeRecord(
             request_id=request_id,
@@ -899,7 +930,7 @@ def _finish(
             status=status.value,
             error_code=error_code,
             error_message=error,
-            warnings=warnings,
+            warnings=all_warnings,
             security_event=security_event,
             total_latency_ms=total_latency_ms,
             llm_latency_ms=llm_latency_ms,

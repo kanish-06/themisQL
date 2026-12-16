@@ -307,13 +307,13 @@ def _load_full_index_snapshot(app_dsn: str) -> SchemaIndexSnapshot:
         # Load columns
         cur.execute(
             """
-            SELECT c.table_name, c.column_name, c.data_type, c.not_null,
+            SELECT t.table_name, c.column_name, c.data_type, c.not_null,
                    c.column_comment, c.is_pii, c.is_low_cardinality,
                    c.sample_values, c.retrieval_doc, c.embedding
             FROM schema_index.columns c
             JOIN schema_index.tables t ON t.id = c.table_id
             WHERE c.snapshot_id = %s
-            ORDER BY c.table_name, c.column_name
+            ORDER BY t.table_name, c.column_name
             """,
             (snapshot_id,),
         )

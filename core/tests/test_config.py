@@ -73,7 +73,7 @@ def test_c1_preset_values() -> None:
 
 def test_pruned_schema_mode_is_now_supported() -> None:
     """M4 enables PRUNED schema mode (C1)."""
-    config = PipelineConfig(schema_mode=SchemaMode.PRUNED)  # type: ignore[arg-type]
+    config = PipelineConfig(schema_mode=SchemaMode.PRUNED)
     assert config.schema_mode is SchemaMode.PRUNED
     assert config.glossary is False
     assert config.repair is False

@@ -7,8 +7,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 import psycopg
+from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
-from rank_bm25 import BM25Okapi
+from rank_bm25 import BM25Okapi  # type: ignore[import-untyped]
 
 from themis_core.index.embed import EmbeddingClient, create_embedding_client
 from themis_core.index.schema import EMBEDDING_DIM, IndexedColumn, IndexedTable, RetrievalResult
@@ -114,28 +115,34 @@ class SchemaRetriever:
         )
 
     def _get_latest_snapshot_id(self) -> int | None:
-        with psycopg.connect(self._app_dsn, autocommit=True) as conn, conn.cursor() as cur:
-            cur.execute("SELECT id FROM schema_index.snapshots ORDER BY indexed_at DESC LIMIT 1")
-            row = cur.fetchone()
-            return row[0] if row else None
+        with psycopg.connect(self._app_dsn, autocommit=True) as conn:
+            register_vector(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM schema_index.snapshots ORDER BY indexed_at DESC LIMIT 1"
+                )
+                row = cur.fetchone()
+                return row[0] if row else None
 
     def _load_snapshot_data(
         self, snapshot_id: int
     ) -> tuple[list[IndexedTable], list[IndexedColumn]]:
-        with psycopg.connect(self._app_dsn, row_factory=dict_row) as conn, conn.cursor() as cur:
-            # Load tables
-            cur.execute(
-                """
-                    SELECT table_name, table_comment, row_count, ddl, retrieval_doc, embedding
-                    FROM schema_index.tables
-                    WHERE snapshot_id = %s
-                    ORDER BY table_name
-                    """,
-                (snapshot_id,),
-            )
-            tables = []
-            for row in cur.fetchall():
-                tables.append(
+        conn = psycopg.connect(self._app_dsn, row_factory=dict_row)
+        try:
+            register_vector(conn)
+            cur = conn.cursor()
+            try:
+                # Load tables
+                cur.execute(
+                    """
+                        SELECT table_name, table_comment, row_count, ddl, retrieval_doc, embedding
+                        FROM schema_index.tables
+                        WHERE snapshot_id = %s
+                        ORDER BY table_name
+                        """,
+                    (snapshot_id,),
+                )
+                tables = [
                     IndexedTable(
                         table_name=row["table_name"],
                         table_comment=row["table_comment"],
@@ -144,24 +151,23 @@ class SchemaRetriever:
                         retrieval_doc=row["retrieval_doc"],
                         embedding=row["embedding"],
                     )
-                )
+                    for row in cur.fetchall()
+                ]
 
-            # Load columns
-            cur.execute(
-                """
-                    SELECT c.table_name, c.column_name, c.data_type, c.not_null,
-                           c.column_comment, c.is_pii, c.is_low_cardinality,
-                           c.sample_values, c.retrieval_doc, c.embedding
-                    FROM schema_index.columns c
-                    JOIN schema_index.tables t ON t.id = c.table_id
-                    WHERE c.snapshot_id = %s
-                    ORDER BY c.table_name, c.column_name
-                    """,
-                (snapshot_id,),
-            )
-            columns = []
-            for row in cur.fetchall():
-                columns.append(
+                # Load columns
+                cur.execute(
+                    """
+                        SELECT t.table_name, c.column_name, c.data_type, c.not_null,
+                               c.column_comment, c.is_pii, c.is_low_cardinality,
+                               c.sample_values, c.retrieval_doc, c.embedding
+                        FROM schema_index.columns c
+                        JOIN schema_index.tables t ON t.id = c.table_id
+                        WHERE c.snapshot_id = %s
+                        ORDER BY t.table_name, c.column_name
+                        """,
+                    (snapshot_id,),
+                )
+                columns = [
                     IndexedColumn(
                         table_name=row["table_name"],
                         column_name=row["column_name"],
@@ -174,9 +180,14 @@ class SchemaRetriever:
                         retrieval_doc=row["retrieval_doc"],
                         embedding=row["embedding"],
                     )
-                )
+                    for row in cur.fetchall()
+                ]
 
-            return tables, columns
+                return tables, columns
+            finally:
+                cur.close()
+        finally:
+            conn.close()
 
     def _build_bm25_indices(
         self, tables: list[IndexedTable], columns: list[IndexedColumn]
@@ -357,11 +368,40 @@ class SchemaRetriever:
         return self._rerank_and_select(table_candidates, column_candidates, widened_cfg)
 
     @staticmethod
-    def _cosine_similarity(a: list[float], b: list[float]) -> float:
-        """Compute cosine similarity between two vectors."""
-        dot = sum(x * y for x, y in zip(a, b, strict=False))
-        norm_a = math.sqrt(sum(x * x for x in a))
-        norm_b = math.sqrt(sum(y * y for y in b))
+    def _cosine_similarity(a: list[float] | object, b: list[float] | object) -> float:
+        """Compute cosine similarity between two vectors.
+
+        Handles both plain lists and pgvector's Vector type.
+        """
+
+        def to_list(v: list[float] | object) -> list[float]:
+            if isinstance(v, list):
+                return v
+            # pgvector Vector has to_list() method
+            if hasattr(v, "to_list"):
+                return v.to_list()  # type: ignore[no-any-return]
+            if hasattr(v, "tolist"):
+                return v.tolist()  # type: ignore[no-any-return]
+            if hasattr(v, "__iter__"):
+                try:
+                    return list(v)
+                except TypeError:
+                    pass
+            # Fallback: try to convert via numpy if available
+            try:
+                import numpy as np
+
+                return np.asarray(v).tolist()  # type: ignore[no-any-return]
+            except Exception:  # noqa: S110
+                pass
+            # Last resort: manual iteration
+            return [x for x in v]  # type: ignore[attr-defined]
+
+        a_list: list[float] = to_list(a)
+        b_list: list[float] = to_list(b)
+        dot = sum(x * y for x, y in zip(a_list, b_list, strict=False))
+        norm_a = math.sqrt(sum(x * x for x in a_list))
+        norm_b = math.sqrt(sum(y * y for y in b_list))
         if norm_a == 0 or norm_b == 0:
             return 0.0
         return dot / (norm_a * norm_b)

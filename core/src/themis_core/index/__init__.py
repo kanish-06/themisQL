@@ -6,6 +6,15 @@ dynamic schema context building.
 
 from themis_core.index.build import IndexBuildError, build_index
 from themis_core.index.build import main as build_main
+from themis_core.index.drift import (
+    DriftError,
+    DriftResult,
+    check_drift_at_startup,
+    check_drift_pre_execution,
+    check_schema_drift,
+    get_current_schema_fingerprint,
+    get_latest_indexed_fingerprint,
+)
 from themis_core.index.embed import (
     DeterministicHashEmbedder,
     EmbeddingClient,
@@ -54,6 +63,9 @@ __all__ = [
     "EMBEDDING_DIM",
     "ColumnSample",
     "DeterministicHashEmbedder",
+    # Drift detection
+    "DriftError",
+    "DriftResult",
     # Embeddings
     "EmbeddingClient",
     # Graph
@@ -79,10 +91,15 @@ __all__ = [
     "build_index",
     "build_join_graph",
     "build_main",
+    "check_drift_at_startup",
+    "check_drift_pre_execution",
+    "check_schema_drift",
     "create_embedding_client",
     "expand_with_bridge_tables",
     "find_shortest_join_path",
+    "get_current_schema_fingerprint",
     "get_join_hints",
+    "get_latest_indexed_fingerprint",
     # Introspection
     "introspect_for_indexing",
     "prune_and_render",

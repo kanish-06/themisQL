@@ -168,6 +168,7 @@ def run_ask(
     event_sink: EventSink | None = None,
     repair: bool = False,
     repair_wall_clock_seconds: float = 60.0,
+    app_database_url: str | None = None,
 ) -> AskResponse:
     """Run the pipeline and map failures to a stable ``AskError``."""
 
@@ -180,6 +181,19 @@ def run_ask(
             config = C0_REPAIR_CONFIG if repair else C0_CONFIG
 
         c0 = runner if runner is not None else run_pipeline
+
+        # Configure drift check for PRUNED mode
+        from themis_core.pipeline import DriftCheckConfig
+
+        drift_check = None
+        if config.schema_mode.value == "pruned" and app_database_url:
+            drift_check = DriftCheckConfig(
+                app_database_url=app_database_url,
+                check_at_startup=False,  # Done at API startup
+                check_pre_execution=True,
+                fail_on_drift=False,  # Warn only, don't fail
+            )
+
         result = c0(
             question,
             target_database_url=target_database_url,
@@ -190,6 +204,7 @@ def run_ask(
             audit_store=audit_store,
             event_sink=event_sink,
             wall_clock_seconds=repair_wall_clock_seconds,
+            drift_check=drift_check,
         )
     except LLMConfigurationError as exc:
         raise AskError(

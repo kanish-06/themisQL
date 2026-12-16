@@ -12,6 +12,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+from themis_core.index import check_drift_at_startup
 from themis_core.orchestration.audit import AuditStore
 from themis_core.orchestration.state_machine import RunState
 from themis_llm import LLMClient, LLMConfigurationError
@@ -41,8 +42,9 @@ def get_audit_store_dependency(
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Application lifespan: run app-db migrations on startup."""
+    """Application lifespan: run app-db migrations and schema drift check on startup."""
     settings = get_settings()
+    # Run app-db migrations
     try:
         apply_migrations(settings.app_database_url.get_secret_value())
     except MigrationError as exc:
@@ -51,6 +53,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         # Catch-all for any other issues (e.g., DB not ready yet)
         print(f"[startup] app-db migration error: {exc}")
+
+    # Schema drift check at startup (warn only, never fail)
+    try:
+        drift_result = check_drift_at_startup(
+            settings.target_database_url.get_secret_value(),
+            settings.app_database_url.get_secret_value(),
+        )
+        if drift_result.is_drifted:
+            print(f"[startup] SCHEMA DRIFT WARNING: {drift_result.message}")
+        else:
+            print(
+                f"[startup] Schema fingerprint matches index (snapshot {drift_result.snapshot_id})."
+            )
+    except Exception as exc:
+        # Don't fail startup on drift check errors
+        print(f"[startup] schema drift check error: {exc}")
+
     yield
 
 
@@ -119,6 +138,7 @@ def create_app() -> FastAPI:
                 repair=settings.ask_repair_enabled,
                 repair_wall_clock_seconds=settings.ask_repair_wall_clock_seconds,
                 audit_store=audit_store,
+                app_database_url=settings.app_database_url.get_secret_value(),
             )
         except AskError as exc:
             error_payload = AskResponse(
@@ -189,6 +209,7 @@ def create_app() -> FastAPI:
                     event_sink=broker.publish,
                     repair=settings.ask_repair_enabled,
                     repair_wall_clock_seconds=settings.ask_repair_wall_clock_seconds,
+                    app_database_url=settings.app_database_url.get_secret_value(),
                 )
                 # Convert to response dict for SSE
                 broker.publish_result(

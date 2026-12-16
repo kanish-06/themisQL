@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,10 +12,12 @@ from themis_core.index.schema import RetrievalResult
 
 
 @pytest.fixture
-def mock_app_db() -> MagicMock:
+def mock_app_db() -> Generator[MagicMock, None, None]:
     """Mock app database with snapshot data for retrieval tests."""
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
 
     # Mock latest snapshot ID
@@ -81,13 +85,13 @@ def mock_app_db() -> MagicMock:
 
     call_count = [0]
 
-    def fetchone_side_effect():
+    def fetchone_side_effect() -> tuple[int, ...] | None:
         call_count[0] += 1
         if call_count[0] == 1:
             return (1,)  # snapshot ID
         return None
 
-    def fetchall_side_effect():
+    def fetchall_side_effect() -> list[dict[str, Any]]:
         # First call: tables, second call: columns
         if len(mock_cursor.fetchall.call_args_list) == 0:
             return table_rows
@@ -96,18 +100,27 @@ def mock_app_db() -> MagicMock:
     mock_cursor.fetchone.side_effect = fetchone_side_effect
     mock_cursor.fetchall.side_effect = fetchall_side_effect
 
-    with patch("themis_core.index.retrieve.psycopg.connect", return_value=mock_conn):
+    # Mock register_vector to avoid pgvector type info lookup
+    with (
+        patch("themis_core.index.retrieve.register_vector", return_value=None),
+        patch("themis_core.index.retrieve.psycopg.connect", return_value=mock_conn),
+    ):
         yield mock_conn
 
 
 @pytest.fixture
-def mock_empty_app_db() -> MagicMock:
+def mock_empty_app_db() -> Generator[MagicMock, None, None]:
     """Mock empty app database for retrieval tests."""
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
     mock_cursor.fetchone.return_value = None  # No snapshots
-    with patch("themis_core.index.retrieve.psycopg.connect", return_value=mock_conn):
+    with (
+        patch("themis_core.index.retrieve.register_vector", return_value=None),
+        patch("themis_core.index.retrieve.psycopg.connect", return_value=mock_conn),
+    ):
         yield mock_conn
 
 

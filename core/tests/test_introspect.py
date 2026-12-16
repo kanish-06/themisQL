@@ -2,25 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
 from unittest.mock import MagicMock, patch
 
 import psycopg
 import pytest
 from themis_core.index.introspect import (
     ColumnSample,
-    IndexIntrospectionError,
     JoinEdge,
     TableStats,
     introspect_for_indexing,
 )
-from themis_core.schema import SchemaColumn, SchemaSnapshot, SchemaView
+from themis_core.schema import SchemaColumn, SchemaIntrospectionError, SchemaSnapshot, SchemaView
 
 
 @pytest.fixture
-def mock_db_connection() -> MagicMock:
+def mock_db_connection() -> Generator[MagicMock, None, None]:
     """Mock database connection for introspection tests."""
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
+    # Configure connection as a context manager
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
 
     # Mock introspect_analytics to return a valid snapshot
@@ -55,10 +58,12 @@ def mock_db_connection() -> MagicMock:
 
 
 @pytest.fixture
-def mock_empty_app_db() -> MagicMock:
+def mock_empty_app_db() -> Generator[MagicMock, None, None]:
     """Mock empty app database for retrieval tests."""
     mock_conn = MagicMock()
     mock_cursor = MagicMock()
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
     mock_conn.cursor.return_value.__enter__.return_value = mock_cursor
     mock_cursor.fetchone.return_value = None  # No snapshots
     with patch("themis_core.index.retrieve.psycopg.connect", return_value=mock_conn):
@@ -72,7 +77,7 @@ class TestIntrospectForIndexing:
         """Should raise IndexIntrospectionError when connection fails."""
         with patch("themis_core.index.introspect.psycopg.connect") as mock_connect:
             mock_connect.side_effect = psycopg.OperationalError("connection refused")
-            with pytest.raises(IndexIntrospectionError, match="index introspection failed"):
+            with pytest.raises(SchemaIntrospectionError, match="analytics introspection failed"):
                 introspect_for_indexing("postgresql://invalid")
 
     def test_introspection_returns_tuple_of_four(self, mock_db_connection: MagicMock) -> None:

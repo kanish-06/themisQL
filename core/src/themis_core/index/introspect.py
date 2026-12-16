@@ -12,7 +12,11 @@ from typing import Any
 
 import psycopg
 
-from themis_core.schema import SchemaColumn, SchemaSnapshot, introspect_analytics
+from themis_core.schema import (
+    SchemaColumn,
+    SchemaSnapshot,
+    introspect_analytics,
+)
 
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
 
@@ -87,33 +91,38 @@ def introspect_for_indexing(
     if connect_timeout < 1:
         raise ValueError("connect_timeout must be at least 1")
     connector = connect if connect is not None else psycopg.connect
-    connection: Any | None = None
 
-    try:
-        connection = connector(
-            dsn,
-            connect_timeout=connect_timeout,
-            autocommit=True,
-        )
-        with connection.cursor() as cursor:
-            # 1. Base schema snapshot (views + columns)
-            snapshot = introspect_analytics(dsn, connect_timeout=connect_timeout, connect=connect)
+    # 1. Base schema snapshot (views + columns) - use existing introspection
+    # This creates its own connection and is known to work
+    snapshot = introspect_analytics(dsn, connect_timeout=connect_timeout, connect=connect)
 
-            # 2. Row counts per view
-            table_stats = _fetch_table_stats(cursor, snapshot)
+    # For the remaining queries, use a fresh connection for each query
+    # to avoid cursor state issues
+    connector = connect if connect is not None else psycopg.connect
 
-            # 3. Low-cardinality sample values per column
-            column_samples = _fetch_column_samples(cursor, snapshot)
+    # 2. Row counts per view
+    table_stats: tuple[TableStats, ...]
+    with (
+        connector(dsn, connect_timeout=connect_timeout, autocommit=True) as conn,
+        conn.cursor() as cursor,
+    ):
+        table_stats = _fetch_table_stats(cursor, snapshot)
 
-            # 4. Inferred join edges between views
-            join_edges = _infer_join_edges(cursor, snapshot)
+    # 3. Low-cardinality sample values per column
+    column_samples: tuple[ColumnSample, ...]
+    with (
+        connector(dsn, connect_timeout=connect_timeout, autocommit=True) as conn,
+        conn.cursor() as cursor,
+    ):
+        column_samples = _fetch_column_samples(cursor, snapshot)
 
-    except psycopg.Error as exc:
-        first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
-        raise IndexIntrospectionError(f"index introspection failed: {first_line[:500]}") from exc
-    finally:
-        if connection is not None:
-            connection.close()
+    # 4. Inferred join edges between views
+    join_edges: tuple[JoinEdge, ...]
+    with (
+        connector(dsn, connect_timeout=connect_timeout, autocommit=True) as conn,
+        conn.cursor() as cursor,
+    ):
+        join_edges = _infer_join_edges(cursor, snapshot)
 
     return snapshot, table_stats, column_samples, join_edges
 
@@ -125,7 +134,7 @@ def introspect_for_indexing(
 _TABLE_STATS_SQL = """
 SELECT
     c.relname AS view_name,
-    pg_catalog.reltuples(c.oid)::bigint AS approx_row_count
+    c.reltuples::bigint AS approx_row_count
 FROM pg_catalog.pg_class AS c
 JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
 WHERE n.nspname = 'analytics'

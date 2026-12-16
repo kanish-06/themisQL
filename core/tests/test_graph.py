@@ -52,7 +52,8 @@ class TestFindShortestJoinPath:
     """Tests for BFS shortest path finding."""
 
     def test_same_table_returns_trivial_path(self) -> None:
-        graph = {"orders": []}
+
+        graph: dict[str, list[JoinEdge]] = {"orders": []}
         path = find_shortest_join_path(graph, "orders", "orders")
         assert path is not None
         assert path.tables == ("orders",)
@@ -97,7 +98,8 @@ class TestFindShortestJoinPath:
         assert len(path.edges) == 2
 
     def test_no_path_returns_none(self) -> None:
-        graph = {"orders": [], "products": []}
+
+        graph: dict[str, list[JoinEdge]] = {"orders": [], "products": []}
         path = find_shortest_join_path(graph, "orders", "products")
         assert path is None
 

@@ -1,9 +1,10 @@
-"""Command-line entry point for gold validation and the C0 baseline.
+"""Command-line entry point for gold validation and the C0/C1 baseline.
 
 Examples::
 
     themis-eval validate --cases eval/cases/m1_draft.yaml --write
     themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev
+    themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev --config c1
 
 The baseline needs ``TARGET_DATABASE_URL`` plus ``LLM_BASE_URL``,
 ``LLM_API_KEY`` and ``LLM_MODEL`` in the environment (a local ``.env`` is not
@@ -19,7 +20,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG
+from themis_core.config import C0_CONFIG, C0_REPAIR_CONFIG, C1_CONFIG
 from themis_core.executor import DEFAULT_MAX_ROWS
 from themis_core.role_settings import load_statement_timeout
 from themis_llm import LLMConfigurationError, OpenAICompatibleLLMClient
@@ -84,9 +85,20 @@ def _build_parser() -> argparse.ArgumentParser:
 
     baseline = subparsers.add_parser(
         "baseline",
-        help="run the C0 baseline and write Markdown + JSONL reports",
+        help="run the C0/C1 baseline and write Markdown + JSONL reports",
     )
     _add_common_case_arguments(baseline)
+    baseline.add_argument(
+        "--config",
+        choices=["c0", "c1"],
+        default="c0",
+        help="pipeline config preset: c0 (full_ddl) or c1 (pruned) (default: %(default)s)",
+    )
+    baseline.add_argument(
+        "--app-database-url",
+        default=None,
+        help="app DB DSN for schema index (required for c1, default: APP_DATABASE_URL)",
+    )
     baseline.add_argument(
         "--split",
         choices=[split.value for split in Split],
@@ -102,7 +114,7 @@ def _build_parser() -> argparse.ArgumentParser:
     baseline.add_argument(
         "--repair",
         action="store_true",
-        help="enable the M3 bounded repair loop (default: single-shot C0)",
+        help="enable the M3 bounded repair loop (default: single-shot)",
     )
     baseline.add_argument(
         "--repair-wall-clock-seconds",
@@ -176,6 +188,21 @@ def _run_baseline(args: argparse.Namespace) -> int:
         print(f"LLM configuration error: {exc}", file=sys.stderr)
         return 2
 
+    # Select config preset
+    config = C1_CONFIG if args.config == "c1" else C0_REPAIR_CONFIG if args.repair else C0_CONFIG
+
+    # Resolve app_database_url for C1
+    app_database_url = None
+    if args.config == "c1":
+        app_database_url = args.app_database_url or os.environ.get("APP_DATABASE_URL")
+        if not app_database_url:
+            print(
+                "APP_DATABASE_URL is required for --config c1 "
+                "(pass --app-database-url or set APP_DATABASE_URL)",
+                file=sys.stderr,
+            )
+            return 2
+
     run = run_baseline(
         cases,
         target_database_url=dsn,
@@ -184,11 +211,17 @@ def _run_baseline(args: argparse.Namespace) -> int:
         split=Split(args.split),
         max_rows=args.max_rows,
         statement_timeout=load_statement_timeout(),
-        config=C0_REPAIR_CONFIG if args.repair else C0_CONFIG,
+        config=config,
         repair_wall_clock_seconds=args.repair_wall_clock_seconds,
+        app_database_url=app_database_url,
     )
     write_baseline_reports(run, markdown_path=args.markdown, jsonl_path=args.jsonl)
     _print_summary(run.summary)
+    if run.retrieval_recall:
+        print(f"recall@1: {run.retrieval_recall.mean_recall_at_1:.3f}")
+        print(f"recall@3: {run.retrieval_recall.mean_recall_at_3:.3f}")
+        print(f"recall@5: {run.retrieval_recall.mean_recall_at_5:.3f}")
+        print(f"recall@10: {run.retrieval_recall.mean_recall_at_10:.3f}")
     print(f"wrote {args.markdown}")
     print(f"wrote {args.jsonl}")
     return 0

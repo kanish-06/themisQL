@@ -38,6 +38,16 @@ from themis_core.schema import SchemaSnapshot
 ExecuteReadOnly = Callable[..., ExecutionResult]
 
 
+@dataclass(frozen=True, slots=True)
+class DriftCheckConfig:
+    """Configuration for schema drift detection."""
+
+    app_database_url: str | None = None
+    check_at_startup: bool = True
+    check_pre_execution: bool = True
+    fail_on_drift: bool = False
+
+
 class PipelineStatus(StrEnum):
     """Legacy coarse terminal outcomes retained for API compatibility."""
 
@@ -114,6 +124,7 @@ def run_pipeline(
     infra_base_backoff_seconds: float = 0.25,
     sleep: Callable[[float], None] | None = None,
     repair_clock: Callable[[], float] | None = None,
+    drift_check: DriftCheckConfig | None = None,
 ) -> PipelineResult:
     """Run the unified M3 pipeline for one question.
 
@@ -126,6 +137,8 @@ def run_pipeline(
     kwargs: dict[str, Any] = {}
     if sleep is not None:
         kwargs["sleep"] = sleep
+    if drift_check is not None:
+        kwargs["drift_check"] = drift_check
     return run_orchestrated(
         question,
         target_database_url=target_database_url,

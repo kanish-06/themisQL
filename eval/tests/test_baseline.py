@@ -93,6 +93,7 @@ def _executor_for(
         *,
         max_rows: int,
         statement_timeout: StatementTimeout,
+        app_database_url: str | None = None,
     ) -> ExecutionResult:
         calls.append(sql.sql)
         if sql.sql == GOLD_VALIDATED_SQL:

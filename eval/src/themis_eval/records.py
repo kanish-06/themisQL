@@ -30,6 +30,7 @@ class CaseResult(BaseModel):
     strict_correct: bool = False
     lenient_correct: bool = False
     predicted_sql: str | None = None
+    tables_used: list[str] = Field(default_factory=list)
     error: str | None = None
     latency_ms: float | None = None
     input_tokens: int | None = None

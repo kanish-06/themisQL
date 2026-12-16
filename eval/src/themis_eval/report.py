@@ -8,6 +8,7 @@ from pathlib import Path
 
 from themis_eval.models import Difficulty, Split
 from themis_eval.records import CaseResult, Verdict
+from themis_eval.retrieval_eval import RetrievalRecallSummary, format_recall_summary
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +66,7 @@ def generate_markdown_report(
     results: Sequence[CaseResult],
     *,
     provenance: ReportProvenance | None = None,
+    retrieval_recall: RetrievalRecallSummary | None = None,
 ) -> str:
     """Render a deterministic Markdown report for per-case result records."""
 
@@ -94,6 +96,10 @@ def generate_markdown_report(
             "",
         ]
     )
+
+    if retrieval_recall is not None:
+        lines.append(format_recall_summary(retrieval_recall))
+        lines.append("")
 
     if total == 0:
         lines.extend(["No case results recorded.", ""])
@@ -141,13 +147,14 @@ def write_markdown_report(
     results: Sequence[CaseResult],
     *,
     provenance: ReportProvenance | None = None,
+    retrieval_recall: RetrievalRecallSummary | None = None,
 ) -> None:
     """Write the Markdown report to ``path``."""
 
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        generate_markdown_report(results, provenance=provenance),
+        generate_markdown_report(results, provenance=provenance, retrieval_recall=retrieval_recall),
         encoding="utf-8",
     )
 

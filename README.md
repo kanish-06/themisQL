@@ -6,17 +6,18 @@ treated as an untrusted SQL generator; the surrounding validation, database
 sandbox and evaluation are deterministic engineering.
 
 This repository has completed **M0 (Foundations)**, **M1 (walking skeleton
-plus eval v0)**, **M2 (Guardrails and Sandbox)**, and **M3 (State Machine,
-Bounded Repair Loop, and Audit Store)**: a bootable local stack, a populated and
-documented target database, a hardened read-only role, the unified M3
-orchestration pipeline with bounded repair and audit persistence, SSE streaming
-endpoints (`POST /ask/stream`, `GET /ask/{id}/events`), audit inspection
-(`GET /audit/{id}`, `POST /audit/{id}/replay`), and an execution-based eval
-harness with validated gold SQL and recorded C0/M3 baselines. The pure AST
-guardrail engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor,
-a **216-case** labeled benign/adversarial corpus, Hypothesis property fuzzing,
-and end-to-end PostgreSQL 16 sandbox tests are all wired. The glossary, cost
-gate and frontend remain later milestones (M4–M7).
+plus eval v0)**, **M2 (Guardrails and Sandbox)**, **M3 (State Machine,
+Bounded Repair Loop, and Audit Store)**, and **M4 (Schema Index and Pruning)**:
+a bootable local stack, a populated and documented target database, a hardened
+read-only role, the unified M3 orchestration pipeline with bounded repair and
+audit persistence, SSE streaming endpoints (`POST /ask/stream`,
+`GET /ask/{id}/events`), audit inspection (`GET /audit/{id}`,
+`POST /audit/{id}/replay`), schema index with hybrid BM25+vector retrieval and
+FK-graph pruning, schema drift detection, C1 eval with `recall@k`, and a
+recorded C1 baseline. The pure AST guardrail engine, AST-serialized LIMIT
+rewriting, `ValidatedSQL`-only executor, a **216-case** labeled benign/adversarial
+corpus, Hypothesis property fuzzing, and end-to-end PostgreSQL 16 sandbox tests
+are all wired. The glossary, cost gate and frontend remain later milestones (M5–M7).
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -114,12 +115,12 @@ as Compose, and verify role privileges, timeout behavior, the golden aggregates
 and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
 unit tests and the integration job separately.
 
-Current local verification after M3 Steps 1–7: **525 non-integration tests
-passed** (28 integration tests deselected) and **28 PostgreSQL 16/audit
-integration tests passed** (525 deselected), with ruff format/check, mypy and
+Current local verification after M4 Steps 1–7: **603 non-integration tests
+passed** (35 integration tests deselected) and **35 PostgreSQL 16/audit
+integration tests passed** (603 deselected), with ruff format/check, mypy and
 `docker compose config --quiet` clean. The committed guardrail corpus still has
-**216 labeled cases** (107 allow / 109 reject). `uv.lock` is unchanged by M3;
-no third-party dependency was added.
+**216 labeled cases** (107 allow / 109 reject). `uv.lock` is unchanged by M4;
+no third-party dependency was added beyond `pgvector`, `rank-bm25`, and `tiktoken`.
 
 ### Seed determinism
 
