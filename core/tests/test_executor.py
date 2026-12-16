@@ -167,6 +167,24 @@ def test_rolls_back_and_wraps_timeout_errors() -> None:
     assert recorder[-2:] == ["ROLLBACK", "CLOSE"]
 
 
+def test_marks_connection_failures_as_transient_infra_errors() -> None:
+    recorder: list[str] = []
+    error = psycopg.OperationalError('could not connect to server: host "db.internal" refused')
+    connect, _ = _make_connect(recorder, error=error)
+
+    with pytest.raises(ExecutionError) as exc_info:
+        execute_readonly(
+            "postgresql://test/db",
+            _validated(),
+            statement_timeout=StatementTimeout(raw="3s", seconds=3.0),
+            connect=connect,
+        )
+
+    assert exc_info.value.transient is True
+    assert exc_info.value.timed_out is False
+    assert "db.internal" not in str(exc_info.value)
+
+
 def test_app_side_watchdog_cancels_slow_query() -> None:
     recorder: list[str] = []
     cancelled = threading.Event()

@@ -1,7 +1,7 @@
 """Pipeline configuration flags for benchmark ablations.
 
-Only the C0 baseline preset is implemented in M1 Part A: full DDL, no glossary,
-no repair loop and no cost gate. Any non-C0 setting fails loudly instead of
+M3 adds the full-DDL plus bounded-repair preset while keeping C0 single-shot.
+Pruned schema, glossary and cost-gate settings still fail loudly instead of
 silently doing nothing.
 """
 
@@ -24,8 +24,8 @@ class PipelineConfigNotImplementedError(NotImplementedError):
 class PipelineConfig:
     """Configuration for one benchmark run.
 
-    The defaults are the C0 baseline. Non-C0 values raise
-    :class:`PipelineConfigNotImplementedError` until their milestones land.
+    The defaults are the C0 baseline. ``repair=True`` is supported in M3;
+    pruned schema, glossary and cost gate raise until their milestones land.
     """
 
     schema_mode: SchemaMode = SchemaMode.FULL_DDL
@@ -45,8 +45,6 @@ class PipelineConfig:
             unsupported.append(f"schema_mode={mode.value}")
         if self.glossary:
             unsupported.append("glossary=True")
-        if self.repair:
-            unsupported.append("repair=True")
         if self.cost_gate:
             unsupported.append("cost_gate=True")
         if unsupported:
@@ -57,7 +55,7 @@ class PipelineConfig:
 
     @classmethod
     def c0(cls) -> "PipelineConfig":
-        """Return the only supported baseline preset."""
+        """Return the C0 baseline preset."""
         return cls(
             schema_mode=SchemaMode.FULL_DDL,
             glossary=False,
@@ -65,5 +63,16 @@ class PipelineConfig:
             cost_gate=False,
         )
 
+    @classmethod
+    def c0_repair(cls) -> "PipelineConfig":
+        """Return the M3 full-DDL plus bounded-repair preset."""
+        return cls(
+            schema_mode=SchemaMode.FULL_DDL,
+            glossary=False,
+            repair=True,
+            cost_gate=False,
+        )
+
 
 C0_CONFIG = PipelineConfig.c0()
+C0_REPAIR_CONFIG = PipelineConfig.c0_repair()

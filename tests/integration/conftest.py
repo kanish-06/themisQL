@@ -8,15 +8,19 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 from integration_support import (
+    APP_DB_IMAGE,
     GRANTS_SQL_FILE,
+    MIGRATIONS_DIR,
     REPO_ROOT,
     ROLE_SETTINGS,
     ROLE_SETTINGS_FILE,
     TARGET_DB_IMAGE,
     TARGET_SQL_DIR,
+    AppDb,
     SeededTargetDb,
 )
 from testcontainers.core.container import DockerContainer
+from themis_api.migrations import apply_migrations
 from themis_seed.generator import generate_seed_data
 from themis_seed.loader import apply_seed
 from themis_seed.presets import SMALL
@@ -82,5 +86,29 @@ def seeded_target_db() -> Iterator[SeededTargetDb]:
         apply_seed(admin_dsn, data, GRANTS_SQL_FILE)
 
         yield SeededTargetDb(admin_dsn=admin_dsn, readonly_dsn=readonly_dsn)
+    finally:
+        container.stop()
+
+
+@pytest.fixture(scope="session")
+def app_db() -> Iterator[AppDb]:
+    """Boot the pgvector app-db image and apply the M3 audit migrations."""
+
+    password = "themis_test_app"
+
+    container = DockerContainer(APP_DB_IMAGE)
+    container.with_env("POSTGRES_USER", "themis_app")
+    container.with_env("POSTGRES_PASSWORD", password)
+    container.with_env("POSTGRES_DB", "themis_app")
+    container.with_exposed_ports(5432)
+
+    container.start()
+    try:
+        host = container.get_container_host_ip()
+        port = container.get_exposed_port(5432)
+        dsn = f"postgresql://themis_app:{password}@{host}:{port}/themis_app"
+        _wait_for_connection(dsn)
+        apply_migrations(dsn, migrations_dir=MIGRATIONS_DIR)
+        yield AppDb(dsn=dsn)
     finally:
         container.stop()

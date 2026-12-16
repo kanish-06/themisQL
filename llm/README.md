@@ -61,8 +61,19 @@ prompt containing the question and full analytics DDL.
   Pydantic by the client.
 - Prompt text is deterministic: no timestamps, random values or live dates. It is
   part of the cache key via the system/user prompt fields.
-- Prompts are advisory only. The untrusted output is not executed safely until
-  the M2 guardrail engine exists; the M1 executor is localhost-only.
+- Prompts are advisory only. The untrusted output is validated by the M2
+  guardrail engine before the read-only executor accepts it.
+
+## Repair prompts (`repair_prompts.py`)
+
+M3 adds `build_repair_prompts(question, previous_sql, failure_class,
+sanitized_error, ddl, attempt_number=..., max_attempts=3)`. It reuses the C0
+system prompt with explicit repair-mode rules and adds the previous SQL, failure
+class, sanitized error, attempt number and relevant DDL to the user prompt. The
+builder is deterministic (no timestamps, hosts or random examples), so repair
+requests share the existing prompt-hash/cache-key behavior. Error sanitization
+itself lives in `themis_core.sanitization`, and `POLICY_HARD` failures are never
+fed back to the model.
 
 ## Tests
 
@@ -70,4 +81,5 @@ prompt containing the question and full analytics DDL.
 uv run pytest llm/tests -q
 ```
 
-Tests stub the HTTP client and never make live API calls or use real keys.
+Tests stub the HTTP client and never make live API calls or use real keys. Repair
+prompt tests assert deterministic output, required context and input validation.

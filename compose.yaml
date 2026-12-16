@@ -35,6 +35,7 @@ services:
     volumes:
       - app_db_data:/var/lib/postgresql/data
       - ./infra/app-db/init/01_vector.sql:/docker-entrypoint-initdb.d/01_vector.sql:ro
+      - ./infra/app-db/migrations/001_audit.sql:/docker-entrypoint-initdb.d/02_audit.sql:ro
     ports:
       - "127.0.0.1:${APP_DB_PORT:-5434}:5432"
     healthcheck:

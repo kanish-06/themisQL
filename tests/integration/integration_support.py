@@ -13,6 +13,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TARGET_DB_IMAGE = "postgres:16.16-bookworm"
+APP_DB_IMAGE = "pgvector/pgvector:0.8.7-pg16-bookworm"
+MIGRATIONS_DIR = REPO_ROOT / "infra" / "app-db" / "migrations"
 ROLE_SETTINGS_FILE = REPO_ROOT / "infra/target-db" / "role_settings.env"
 TARGET_SQL_DIR = REPO_ROOT / "infra/target-db" / "sql"
 GRANTS_SQL_FILE = TARGET_SQL_DIR / "30_analytics_grants.sql"
@@ -32,6 +34,13 @@ class SeededTargetDb:
 
     admin_dsn: str
     readonly_dsn: str
+
+
+@dataclass(frozen=True, slots=True)
+class AppDb:
+    """Connection string for the app-db/testcontainer with audit migrations."""
+
+    dsn: str
 
 
 def load_role_settings(path: Path = ROLE_SETTINGS_FILE) -> RoleSettings:

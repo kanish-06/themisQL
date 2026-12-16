@@ -12,8 +12,14 @@ execution-based eval harness with validated gold SQL and a recorded C0 baseline.
 M2 (Guardrails and Sandbox) is implemented locally: the pure AST guardrail
 engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor, wired
 C0/`/ask` provenance, a **216-case** labeled benign/adversarial corpus,
-Hypothesis property fuzzing and end-to-end PostgreSQL 16 sandbox tests. No
-glossary, repair loop, cost gate or frontend exists yet.
+Hypothesis property fuzzing and end-to-end PostgreSQL 16 sandbox tests.
+
+M3 Steps 1–4 are also implemented locally: the typed request-state machine and
+transition events, stage hooks, full failure taxonomy, bounded repair ledger,
+deterministic repair prompts, and the append-only app-db audit schema plus
+store/replay primitives. The unified orchestrator and API SSE/audit endpoints
+(Steps 5–7) are not wired yet, so the existing `/ask` remains the C0 path. The
+glossary, cost gate and frontend are still later milestones.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -33,8 +39,9 @@ What happens:
 1. `target-db` (`postgres:16.16-bookworm`) initializes `themis_target`, creates
    the `ask_readonly` login role, and creates the `warehouse` and `analytics`
    schemas.
-2. `app-db` (`pgvector/pgvector:0.8.7-pg16-bookworm`) initializes `themis_app`
-   and enables the `vector` extension.
+2. `app-db` (`pgvector/pgvector:0.8.7-pg16-bookworm`) initializes `themis_app`,
+   enables the `vector` extension and creates the append-only `audit` schema
+   from `infra/app-db/migrations/001_audit.sql`.
 3. `seed` waits for `target-db` to be healthy, generates the deterministic
    `small` preset (50,000 orders), loads it, recreates the `analytics` views,
    applies grants and runs `ANALYZE`, then exits successfully.
@@ -79,7 +86,8 @@ uv run themis-eval baseline --cases eval/cases/m1_draft.yaml --split dev \
 ```text
 apps/api/   FastAPI app (/healthz, /readyz, C0 /ask) and themis-ask CLI
 apps/web/   reserved for the Next.js frontend (M7)
-core/       AST guardrails, hardened executor, schema introspection, C0 pipeline
+core/       AST guardrails, hardened executor, schema introspection, C0 pipeline,
+            M3 orchestration/repair/audit primitives
 llm/        OpenAI-compatible LLMClient, prompts, response cache
 semantic/   glossary.yaml, tables.yaml, examples.yaml (M5)
 seed/       deterministic generator, loader, schema/views, data card, golden aggregates
@@ -109,10 +117,12 @@ as Compose, and verify role privileges, timeout behavior, the golden aggregates
 and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
 unit tests and the integration job separately.
 
-Current local verification for M2: **441 non-integration tests passed**
-(22 integration tests deselected) and **22 PostgreSQL 16 integration tests
-passed** (441 deselected), with ruff format/check and mypy clean. The committed
-guardrail corpus has **216 labeled cases** (107 allow / 109 reject).
+Current local verification after M3 Steps 1–4: **498 non-integration tests
+passed** (28 integration tests deselected) and **28 PostgreSQL 16/audit
+integration tests passed** (498 deselected), with ruff format/check, mypy and
+`docker compose config --quiet` clean. The committed guardrail corpus still has
+**216 labeled cases** (107 allow / 109 reject). `uv.lock` is unchanged by M3
+Steps 1–4; no third-party dependency was added.
 
 ### Seed determinism
 
@@ -157,12 +167,16 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
 
 ## Current scope notes
 
-- `app-db` only enables pgvector; no application tables or migrations exist yet.
+- `app-db` enables pgvector and owns the M3 append-only `audit` schema. The API
+  startup lifespan will apply the same idempotent migrations in Step 6; the
+  schema/store/replay primitives exist but no audit HTTP endpoint exists yet.
 - `seed` supports one `small` preset. No `pg_dump` binary is committed; the
   generator is the source of truth. Deferred seed v1 traps are listed in
   `seed/data_card.md`.
 - C0 executes only guardrail-validated, AST-serialized SQL with injected/clamped
-  LIMIT. M2 Steps 6–8 add the 216-case corpus, Hypothesis property fuzzing and
-  real PostgreSQL 16 sandbox tests; the cost gate, glossary, repair loop and
-  audit store do not exist yet, so do not expose `/ask` beyond localhost.
+  LIMIT. M2's corpus, property fuzzing and PostgreSQL 16 sandbox are complete;
+  M3 Steps 1–4 add the FSM/failure/repair/audit primitives, but the unified
+  orchestrator, repair wiring, SSE and audit endpoints are still pending. The
+  cost gate, glossary and frontend do not exist yet, so do not expose `/ask`
+  beyond localhost.
 - `.env.example` values and the Compose defaults are for local development only.

@@ -3,6 +3,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 from themis_core.config import (
     C0_CONFIG,
+    C0_REPAIR_CONFIG,
     PipelineConfig,
     PipelineConfigNotImplementedError,
     SchemaMode,
@@ -31,7 +32,6 @@ def test_config_is_frozen() -> None:
         {"schema_mode": SchemaMode.PRUNED},
         {"schema_mode": "pruned"},
         {"glossary": True},
-        {"repair": True},
         {"cost_gate": True},
         {"glossary": True, "repair": True, "cost_gate": True},
     ],
@@ -39,6 +39,16 @@ def test_config_is_frozen() -> None:
 def test_non_c0_settings_raise_not_implemented(kwargs: dict[str, object]) -> None:
     with pytest.raises(PipelineConfigNotImplementedError, match="C0"):
         PipelineConfig(**kwargs)  # type: ignore[arg-type]
+
+
+def test_m3_repair_preset_is_supported() -> None:
+    config = PipelineConfig.c0_repair()
+
+    assert config.schema_mode is SchemaMode.FULL_DDL
+    assert config.repair is True
+    assert config.glossary is False
+    assert config.cost_gate is False
+    assert config == C0_REPAIR_CONFIG
 
 
 def test_unknown_schema_mode_raises_value_error() -> None:

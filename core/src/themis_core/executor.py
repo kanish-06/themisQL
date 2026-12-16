@@ -22,6 +22,7 @@ import psycopg
 
 from themis_core.guardrails import ValidatedSQL
 from themis_core.role_settings import StatementTimeout, load_statement_timeout
+from themis_core.sanitization import sanitize_error
 
 DEFAULT_MAX_ROWS = 200
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 5
@@ -38,10 +39,12 @@ class ExecutionError(RuntimeError):
         *,
         sqlstate: str | None = None,
         timed_out: bool = False,
+        transient: bool = False,
     ) -> None:
         super().__init__(message)
         self.sqlstate = sqlstate
         self.timed_out = timed_out
+        self.transient = transient
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,9 +142,10 @@ def execute_readonly(
         )
     except psycopg.Error as exc:
         raise ExecutionError(
-            _sanitize_error(exc),
+            sanitize_error(str(exc)),
             sqlstate=exc.sqlstate,
             timed_out=isinstance(exc, psycopg.errors.QueryCanceled),
+            transient=isinstance(exc, psycopg.OperationalError),
         ) from exc
     finally:
         finished.set()
@@ -170,5 +174,6 @@ def _column_names(cursor: Any) -> tuple[str, ...]:
 
 
 def _sanitize_error(exc: psycopg.Error) -> str:
-    first_line = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
-    return first_line[:500]
+    """Backwards-compatible wrapper around the shared sanitizer."""
+
+    return sanitize_error(str(exc) or type(exc).__name__)

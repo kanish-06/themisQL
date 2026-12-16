@@ -1,8 +1,9 @@
 # themisQL core
 
 `themis_core` holds the deterministic modules around the untrusted SQL generator:
-the pure AST guardrail engine, hardened read-only executor, schema introspection
-and C0 pipeline. Cost inspection, retrieval and presenter are later milestones.
+the pure AST guardrail engine, hardened read-only executor, schema introspection,
+C0 pipeline and the M3 orchestration/audit primitives. Cost inspection, retrieval
+and the full presenter are later milestones.
 
 ## Modules
 
@@ -16,8 +17,9 @@ and C0 pipeline. Cost inspection, retrieval and presenter are later milestones.
   (`core/tests/corpus/guardrail_corpus.yaml`) and Hypothesis property fuzzing
   over arbitrary text, SQL fragments, comment/quote injections and structural
   mutations.
-- **`config.py`** — `PipelineConfig` and the only implemented preset, C0
-  (`full_ddl`, no glossary, no repair, no cost gate).
+- **`config.py`** — `PipelineConfig`, C0 (`full_ddl`, no glossary, no repair, no
+  cost gate) and the M3 `C0_REPAIR_CONFIG` (`full_ddl`, bounded repair on). Pruned
+  schema, glossary and cost-gate settings still fail loudly.
 - **`role_settings.py`** — loads and validates the single
   `ASK_READONLY_STATEMENT_TIMEOUT` constant. Resolution order: explicit value →
   environment → `THEMIS_ROLE_SETTINGS_FILE` → repo copy of
@@ -33,7 +35,16 @@ and C0 pipeline. Cost inspection, retrieval and presenter are later milestones.
 - **`pipeline.py`** — `run_c0(...)`: full DDL → `LLMClient.generate` → guardrail
   validation/rewrite → executor, returning validated SQL, rows, truncation,
   latencies, schema/prompt hashes, guardrail report and policy rejection details.
-  Used by both `POST /ask` and the eval baseline runner.
+  Used by both `POST /ask` and the eval baseline runner. It remains the C0 path
+  until the unified orchestrator lands in M3 Step 5.
+- **`orchestration/`** — M3 primitives: typed `RunState`/`StateMachine` with a
+  monotonic event `seq`, stage hooks (`TRIAGE`, full-DDL `CONTEXT_BUILD`,
+  pass-through `COST_CHECK`, pass-through `PRESENT`), the `FailureClass` taxonomy,
+  shared three-generation repair ledger with wall-clock and normalized-AST
+  duplicate checks, attempt/audit records, `PostgresAuditStore` and replay.
+- **`sanitization.py`** — deterministic error sanitization shared by the executor
+  and repair feedback: redacts DSNs, hosts, paths, row values and detail/context
+  payloads while preserving SQLSTATE/useful identifiers.
 
 ## Safety boundary
 
@@ -44,8 +55,9 @@ both sqlglot and pglast verifying the parse cross-check and final output. The
 `ask_readonly` PostgreSQL role remains the authoritative DB-side boundary. The
 216-case corpus, Hypothesis property fuzzing and
 `tests/integration/test_guardrail_sandbox.py` cover the adversarial and
-end-to-end sandbox paths. Current local verification: **441 non-integration
-tests** and **22 PostgreSQL 16 integration tests** pass; the corpus has
+end-to-end sandbox paths. Current local verification after M3 Steps 1–4:
+**498 non-integration tests** and **28 integration tests** pass (including six
+real app-db audit/replay tests); the committed guardrail corpus still has
 **216 labeled cases** (107 allow / 109 reject).
 
 ## Example
@@ -72,6 +84,7 @@ print(result.rows, result.truncated, validated.report.to_dict())
 uv run pytest core/tests -q
 uv run pytest -m integration tests/integration/test_readonly_executor.py \
   tests/integration/test_guardrail_sandbox.py \
-  tests/integration/test_schema_introspection.py -q
+  tests/integration/test_schema_introspection.py \
+  tests/integration/test_audit_persistence_replay.py -q
 uv run ruff check core && uv run mypy
 ```
