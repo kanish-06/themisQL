@@ -132,7 +132,7 @@ def _extract_limit(tree: exp.Expression) -> int | None:
     if isinstance(limit_node, exp.Fetch):
         if limit_node.args.get("limit_options") is not None:
             options = limit_node.args["limit_options"]
-            if getattr(options, "with_ties", False) or getattr(options, "percent", False):
+            if options.args.get("with_ties") or options.args.get("percent"):
                 raise GuardrailRejection(
                     GuardrailRejectionCode.INVALID_LIMIT,
                     "FETCH ... WITH TIES / PERCENT cannot be safely clamped",

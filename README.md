@@ -9,11 +9,11 @@ This repository has completed **M0 (Foundations)** and **M1 (walking skeleton
 plus eval v0)**: a bootable local stack, a populated and documented target
 database, a hardened read-only role, the C0 full-DDL `POST /ask` path, and an
 execution-based eval harness with validated gold SQL and a recorded C0 baseline.
-M2 guardrails (Steps 1–5) are implemented locally: the pure AST guardrail
-engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor and wired
-C0/`/ask` provenance. The 150-case adversarial corpus, property fuzzing and
-expanded sandbox integration tests remain in progress; no glossary, repair loop,
-cost gate or frontend exists yet.
+M2 (Guardrails and Sandbox) is implemented locally: the pure AST guardrail
+engine, AST-serialized LIMIT rewriting, `ValidatedSQL`-only executor, wired
+C0/`/ask` provenance, a **216-case** labeled benign/adversarial corpus,
+Hypothesis property fuzzing and end-to-end PostgreSQL 16 sandbox tests. No
+glossary, repair loop, cost gate or frontend exists yet.
 
 Architecture and milestone plan: [`themis-ql-plan.md`](themis-ql-plan.md).
 Dataset traps and semantics: [`seed/data_card.md`](seed/data_card.md).
@@ -102,11 +102,17 @@ uv run pre-commit install         # optional local hooks: hygiene, ruff, mypy
 ```
 
 Unit tests cover the API liveness probe, deterministic generation, the pinned
-seed digest, refund caps and status/event invariants. Integration tests use
-testcontainers to boot a real PostgreSQL 16 container, run the same bootstrap
-SQL and seed loader as Compose, and verify role privileges, timeout behavior and
-the golden aggregates. GitHub Actions runs lint, type check, unit tests and the
-integration job separately.
+seed digest, refund caps and status/event invariants, the 216-case guardrail
+corpus and Hypothesis property fuzzing. Integration tests use testcontainers to
+boot a real PostgreSQL 16 container, run the same bootstrap SQL and seed loader
+as Compose, and verify role privileges, timeout behavior, the golden aggregates
+and the guardrail-to-executor sandbox path. GitHub Actions runs lint, type check,
+unit tests and the integration job separately.
+
+Current local verification for M2: **441 non-integration tests passed**
+(22 integration tests deselected) and **22 PostgreSQL 16 integration tests
+passed** (441 deselected), with ruff format/check and mypy clean. The committed
+guardrail corpus has **216 labeled cases** (107 allow / 109 reject).
 
 ### Seed determinism
 
@@ -136,10 +142,11 @@ by both the role bootstrap SQL and the integration timeout test),
 lets a session change session-settable defaults such as
 `default_transaction_read_only` or `statement_timeout` if it can run arbitrary
 SQL. The integration test
-`tests/integration/test_readonly_privileges.py` demonstrates this directly: as
-`ask_readonly` it runs `SET default_transaction_read_only = off`, then attempts
-INSERT, UPDATE, DELETE, DROP and CREATE, and asserts every one still fails with
-`insufficient_privilege`. The defaults are defense in depth; the hardened
+`tests/integration/test_readonly_privileges.py` and the M2 sandbox test
+`tests/integration/test_guardrail_sandbox.py` demonstrate this directly: as
+`ask_readonly` they run `SET default_transaction_read_only = off`, then attempt
+INSERT, UPDATE, DELETE, DROP and CREATE, and assert every one still fails with
+SQLSTATE `42501` (`insufficient_privilege`). The defaults are defense in depth; the hardened
 executor additionally uses `BEGIN READ ONLY`, `SET LOCAL statement_timeout`,
 `ROLLBACK` and an app-side cancellation watchdog, and accepts only
 `ValidatedSQL` minted by the AST guardrail engine. The guardrail engine rejects
@@ -155,7 +162,7 @@ breaking the server, so catalog blocking belongs to the guardrail layer.
   generator is the source of truth. Deferred seed v1 traps are listed in
   `seed/data_card.md`.
 - C0 executes only guardrail-validated, AST-serialized SQL with injected/clamped
-  LIMIT. The adversarial corpus/fuzzing and expanded sandbox integration tests
-  (M2 Steps 6–8) are pending, and the cost gate, glossary, repair loop and audit
-  store do not exist yet; do not expose `/ask` beyond localhost.
+  LIMIT. M2 Steps 6–8 add the 216-case corpus, Hypothesis property fuzzing and
+  real PostgreSQL 16 sandbox tests; the cost gate, glossary, repair loop and
+  audit store do not exist yet, so do not expose `/ask` beyond localhost.
 - `.env.example` values and the Compose defaults are for local development only.

@@ -139,6 +139,9 @@ def _scope_sources(
         elif isinstance(node, exp.Subquery):
             alias = node.alias_or_name
             sources[alias] = _output_columns(node, views, cte_columns)
+        elif isinstance(node, exp.Lateral):
+            alias = node.alias_or_name
+            sources[alias] = _output_columns(node.this, views, cte_columns)
     return sources
 
 
@@ -185,6 +188,16 @@ def _validate_column(
 ) -> str:
     name = column.name.lower()
     table = column.table.lower() if column.table else ""
+
+    if isinstance(column.this, exp.Star):
+        if not table:
+            return "ok"
+        for scope in (local, *ancestors):
+            if table in scope:
+                return "ok" if scope[table] is not None else "advisory"
+        if any(columns is None for scope in (local, *ancestors) for columns in scope.values()):
+            return "advisory"
+        _reject_unknown(column)
 
     if table:
         for scope in (local, *ancestors):

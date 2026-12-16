@@ -10,8 +10,12 @@ and C0 pipeline. Cost inspection, retrieval and presenter are later milestones.
   parsing, pglast statement count/type cross-check, root/forbidden-node checks,
   function allowlist + `generate_series` cost flag, CTE-aware relations/PII
   policy, advisory schema qualification, outermost LIMIT injection/clamping,
-  AST-only serialization, post-serialization pglast check, `GuardrailReport`
-  and unforgeable `ValidatedSQL` minted by `validate_sql`.
+  AST-only serialization, post-serialization sqlglot + pglast revalidation,
+  `GuardrailReport` and unforgeable `ValidatedSQL` minted by `validate_sql`.
+  Unit coverage includes a committed 216-case labeled benign/adversarial corpus
+  (`core/tests/corpus/guardrail_corpus.yaml`) and Hypothesis property fuzzing
+  over arbitrary text, SQL fragments, comment/quote injections and structural
+  mutations.
 - **`config.py`** — `PipelineConfig` and the only implemented preset, C0
   (`full_ddl`, no glossary, no repair, no cost gate).
 - **`role_settings.py`** — loads and validates the single
@@ -36,9 +40,13 @@ and C0 pipeline. Cost inspection, retrieval and presenter are later milestones.
 Only `ValidatedSQL` produced by `validate_sql` reaches the executor; raw model
 SQL is never executed. The guardrail engine rejects non-SELECT/stacked/catalog/
 PII/forbidden-function SQL and serializes the final LIMIT-rewritten AST, with
-pglast verifying both the parse cross-check and final output. The `ask_readonly`
-PostgreSQL role remains the authoritative DB-side boundary, and the M2 corpus,
-property fuzzing and expanded sandbox integration tests are tracked separately.
+both sqlglot and pglast verifying the parse cross-check and final output. The
+`ask_readonly` PostgreSQL role remains the authoritative DB-side boundary. The
+216-case corpus, Hypothesis property fuzzing and
+`tests/integration/test_guardrail_sandbox.py` cover the adversarial and
+end-to-end sandbox paths. Current local verification: **441 non-integration
+tests** and **22 PostgreSQL 16 integration tests** pass; the corpus has
+**216 labeled cases** (107 allow / 109 reject).
 
 ## Example
 
@@ -63,6 +71,7 @@ print(result.rows, result.truncated, validated.report.to_dict())
 ```bash
 uv run pytest core/tests -q
 uv run pytest -m integration tests/integration/test_readonly_executor.py \
+  tests/integration/test_guardrail_sandbox.py \
   tests/integration/test_schema_introspection.py -q
 uv run ruff check core && uv run mypy
 ```

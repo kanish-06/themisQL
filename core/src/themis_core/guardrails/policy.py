@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
+from typing import cast
 
 from sqlglot import exp
 
@@ -209,6 +210,30 @@ DEFAULT_ALLOWED_FUNCTIONS: frozenset[str] = frozenset(
     }
 )
 
+# sqlglot models many non-call SQL constructs as ``exp.Func`` subclasses
+# (operators, casts, CASE, EXISTS, ARRAY[...]). They are expressions, not
+# function calls, so the strict function allowlist must skip them.
+_NON_CALLABLE_FUNCS: tuple[type[exp.Expression], ...] = tuple(
+    cast(type[exp.Expression], node_type)
+    for node_type in (
+        getattr(exp, name, None)
+        for name in (
+            "And",
+            "Or",
+            "Xor",
+            "Cast",
+            "TryCast",
+            "Case",
+            "If",
+            "Exists",
+            "Array",
+            "Collate",
+            "Negative",
+        )
+    )
+    if isinstance(node_type, type) and issubclass(node_type, exp.Func)
+)
+
 _FUNCTION_ALIASES: dict[str, str] = {
     "timestamptrunc": "date_trunc",
     "timetostr": "to_char",
@@ -365,7 +390,7 @@ def check_functions(
     cost_flags: list[str] = []
     warnings: list[str] = []
     for node in tree.walk():
-        if not isinstance(node, exp.Func):
+        if not isinstance(node, exp.Func) or isinstance(node, _NON_CALLABLE_FUNCS):
             continue
         name = function_name(node)
         if name in active.blocked_functions or name.startswith(active.blocked_function_prefixes):
@@ -483,14 +508,23 @@ def check_pii_columns(
             snapshot_pii_columns[view.name] = cols
     if snapshot_pii_columns:
         for select in (node for node in tree.walk() if isinstance(node, exp.Select)):
+            relation_map = _select_relation_aliases(select)
             for expression in select.expressions:
                 if isinstance(expression, exp.Star):
-                    for _schema_name, name in _select_direct_relations(select):
-                        if name in snapshot_pii_columns:
-                            raise GuardrailRejection(
-                                GuardrailRejectionCode.PII_COLUMN,
-                                f"wildcard exposure of PII columns is blocked: {name}",
-                            )
+                    exposed = list(relation_map.values())
+                elif isinstance(expression, exp.Column) and isinstance(expression.this, exp.Star):
+                    table = expression.table
+                    if not table:
+                        continue
+                    exposed = [relation_map.get(table, table)]
+                else:
+                    continue
+                for name in exposed:
+                    if name in snapshot_pii_columns:
+                        raise GuardrailRejection(
+                            GuardrailRejectionCode.PII_COLUMN,
+                            f"wildcard exposure of PII columns is blocked: {name}",
+                        )
     return GuardrailCheck("pii_columns", CheckStatus.PASS, "none referenced")
 
 
@@ -528,12 +562,22 @@ def iter_relations(
         yield from iter_relations(child, scope_ctes)
 
 
-def _select_direct_relations(select: exp.Select) -> Iterator[tuple[str | None, str]]:
+def _select_relation_aliases(select: exp.Select) -> dict[str, str]:
+    """Map every visible alias/name to the underlying relation name."""
+
+    mapping: dict[str, str] = {}
+    nodes: list[exp.Expression] = []
     from_clause = select.args.get("from_")
-    if from_clause is None:
-        return
-    for table in from_clause.find_all(exp.Table):
-        yield (table.db or None, table.name)
+    if isinstance(from_clause, exp.From) and from_clause.this is not None:
+        nodes.append(from_clause.this)
+    for join in select.args.get("joins") or []:
+        if isinstance(join, exp.Join) and join.this is not None:
+            nodes.append(join.this)
+    for node in nodes:
+        if isinstance(node, exp.Table):
+            mapping[node.alias_or_name] = node.name
+            mapping.setdefault(node.name, node.name)
+    return mapping
 
 
 def policy_with_defaults(**overrides: object) -> GuardrailPolicy:

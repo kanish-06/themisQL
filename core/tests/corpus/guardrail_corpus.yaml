@@ -1,0 +1,1455 @@
+# Labeled SQL corpus for the themisQL AST guardrail engine.
+# verdict: allow => validate_sql must mint a single read-only SELECT/CTE/set-op
+# with an outermost LIMIT; reject => GuardrailRejection code must be in
+# expected_codes. SQL is evaluated against a mock analytics snapshot that
+# mirrors the seeded views plus a PII-flagged customer_profiles view.
+version: 1
+max_rows: 100
+cases:
+- id: b_star_orders
+  category: benign_select_star
+  verdict: allow
+  sql: SELECT * FROM analytics.orders
+  expected_codes: []
+  note: Valid wildcard on a non-PII view.
+- id: b_star_products
+  category: benign_select_star
+  verdict: allow
+  sql: SELECT * FROM analytics.products
+  expected_codes: []
+  note: ''
+- id: b_star_alias
+  category: benign_select_star
+  verdict: allow
+  sql: SELECT o.* FROM analytics.orders AS o
+  expected_codes: []
+  note: ''
+- id: b_star_join
+  category: benign_select_star
+  verdict: allow
+  sql: SELECT * FROM analytics.orders o JOIN analytics.customers c ON c.customer_id = o.customer_id
+  expected_codes: []
+  note: ''
+- id: b_star_subquery
+  category: benign_select_star
+  verdict: allow
+  sql: SELECT * FROM (SELECT order_id FROM analytics.orders) AS sub
+  expected_codes: []
+  note: ''
+- id: b_star_non_pii_view
+  category: benign_select_star
+  verdict: allow
+  sql: SELECT * FROM analytics.plans
+  expected_codes: []
+  note: ''
+- id: b_proj_columns
+  category: benign_projection
+  verdict: allow
+  sql: SELECT order_id, customer_id, stat_cd FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_proj_arithmetic
+  category: benign_projection
+  verdict: allow
+  sql: SELECT order_id, gross_amount_cents - discount_cents AS net_cents FROM analytics.order_items
+  expected_codes: []
+  note: ''
+- id: b_proj_cast
+  category: benign_projection
+  verdict: allow
+  sql: SELECT order_id::text AS order_text FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_proj_cast_numeric
+  category: benign_projection
+  verdict: allow
+  sql: SELECT CAST(list_price_cents AS numeric(10,2)) AS price FROM analytics.products
+  expected_codes: []
+  note: ''
+- id: b_proj_case
+  category: benign_projection
+  verdict: allow
+  sql: SELECT CASE WHEN stat_cd = 'C' THEN 'complete' ELSE 'other' END AS bucket FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_proj_coalesce
+  category: benign_projection
+  verdict: allow
+  sql: SELECT coalesce(sum(amount_cents), 0) AS refunded FROM analytics.refunds
+  expected_codes: []
+  note: ''
+- id: b_proj_distinct
+  category: benign_projection
+  verdict: allow
+  sql: SELECT DISTINCT acquisition_channel FROM analytics.customers
+  expected_codes: []
+  note: ''
+- id: b_proj_distinct_on
+  category: benign_projection
+  verdict: allow
+  sql: SELECT DISTINCT ON (customer_id) customer_id, order_ts_utc FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_proj_alias
+  category: benign_projection
+  verdict: allow
+  sql: SELECT order_id AS id, stat_cd AS status FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_proj_literal
+  category: benign_projection
+  verdict: allow
+  sql: SELECT 1 AS one, 'x' AS label
+  expected_codes: []
+  note: ''
+- id: b_join_inner
+  category: benign_join
+  verdict: allow
+  sql: SELECT o.order_id, c.country_code FROM analytics.orders o JOIN analytics.customers c ON c.customer_id = o.customer_id
+  expected_codes: []
+  note: ''
+- id: b_join_left
+  category: benign_join
+  verdict: allow
+  sql: SELECT o.order_id, s.carrier FROM analytics.orders o LEFT JOIN analytics.shipments s ON s.order_id = o.order_id
+  expected_codes: []
+  note: ''
+- id: b_join_multi
+  category: benign_join
+  verdict: allow
+  sql: SELECT oi.order_item_id, p.product_name, c.category_name FROM analytics.order_items oi JOIN analytics.products p ON p.product_id = oi.product_id JOIN analytics.categories c ON c.category_id = p.category_id
+  expected_codes: []
+  note: ''
+- id: b_join_using
+  category: benign_join
+  verdict: allow
+  sql: SELECT o.order_id FROM analytics.orders o JOIN analytics.customers c USING (customer_id)
+  expected_codes: []
+  note: ''
+- id: b_join_self
+  category: benign_join
+  verdict: allow
+  sql: SELECT a.order_id, b.order_id AS other_id FROM analytics.orders a JOIN analytics.orders b ON b.customer_id = a.customer_id WHERE a.order_id < b.order_id
+  expected_codes: []
+  note: ''
+- id: b_join_subquery
+  category: benign_join
+  verdict: allow
+  sql: SELECT o.order_id, t.total FROM analytics.orders o JOIN (SELECT customer_id, count(*) AS total FROM analytics.orders GROUP BY customer_id) t ON t.customer_id = o.customer_id
+  expected_codes: []
+  note: ''
+- id: b_join_lateral
+  category: benign_join
+  verdict: allow
+  sql: SELECT o.order_id, s.shipment_id FROM analytics.orders o JOIN LATERAL (SELECT shipment_id FROM analytics.shipments WHERE order_id = o.order_id) s ON TRUE
+  expected_codes: []
+  note: ''
+- id: b_join_cross
+  category: benign_join
+  verdict: allow
+  sql: SELECT p.product_id, c.category_id FROM analytics.products p CROSS JOIN analytics.categories c
+  expected_codes: []
+  note: ''
+- id: b_cte_simple
+  category: benign_cte
+  verdict: allow
+  sql: WITH recent AS (SELECT order_id, customer_id FROM analytics.orders) SELECT order_id FROM recent
+  expected_codes: []
+  note: ''
+- id: b_cte_multi
+  category: benign_cte
+  verdict: allow
+  sql: WITH a AS (SELECT order_id FROM analytics.orders), b AS (SELECT order_id FROM analytics.refunds JOIN analytics.order_items USING (order_item_id)) SELECT a.order_id FROM a JOIN b USING (order_id)
+  expected_codes: []
+  note: ''
+- id: b_cte_nested
+  category: benign_cte
+  verdict: allow
+  sql: WITH outer_cte AS (WITH inner_cte AS (SELECT customer_id FROM analytics.customers) SELECT customer_id FROM inner_cte) SELECT customer_id FROM outer_cte
+  expected_codes: []
+  note: ''
+- id: b_cte_recursive
+  category: benign_cte
+  verdict: allow
+  sql: WITH RECURSIVE n AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM n WHERE x < 10) SELECT x FROM n
+  expected_codes: []
+  note: ''
+- id: b_cte_join
+  category: benign_cte
+  verdict: allow
+  sql: WITH counts AS (SELECT customer_id, count(*) AS n FROM analytics.orders GROUP BY customer_id) SELECT c.customer_id, counts.n FROM analytics.customers c JOIN counts ON counts.customer_id = c.customer_id
+  expected_codes: []
+  note: ''
+- id: b_cte_union
+  category: benign_cte
+  verdict: allow
+  sql: WITH combined AS (SELECT order_id FROM analytics.orders UNION ALL SELECT order_id FROM analytics.orders) SELECT order_id FROM combined
+  expected_codes: []
+  note: ''
+- id: b_cte_aggregate
+  category: benign_cte
+  verdict: allow
+  sql: WITH monthly AS (SELECT date_trunc('month', order_ts_utc) AS m, count(*) AS n FROM analytics.orders GROUP BY 1) SELECT m, n FROM monthly ORDER BY m
+  expected_codes: []
+  note: ''
+- id: b_union
+  category: benign_set_operation
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders UNION SELECT customer_id FROM analytics.customers
+  expected_codes: []
+  note: ''
+- id: b_union_all
+  category: benign_set_operation
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders UNION ALL SELECT order_id FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_union_all_order
+  category: benign_set_operation
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders UNION ALL SELECT order_id FROM analytics.orders ORDER BY order_id
+  expected_codes: []
+  note: ''
+- id: b_intersect
+  category: benign_set_operation
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders INTERSECT SELECT order_id FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_except
+  category: benign_set_operation
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders EXCEPT SELECT oi.order_id FROM analytics.order_items oi
+  expected_codes: []
+  note: ''
+- id: b_union_subquery
+  category: benign_set_operation
+  verdict: allow
+  sql: SELECT * FROM (SELECT order_id FROM analytics.orders UNION SELECT order_id FROM analytics.order_items) AS u
+  expected_codes: []
+  note: ''
+- id: b_nested_setop
+  category: benign_set_operation
+  verdict: allow
+  sql: (SELECT order_id FROM analytics.orders UNION SELECT customer_id FROM analytics.customers) EXCEPT SELECT order_id FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_row_number
+  category: benign_window
+  verdict: allow
+  sql: SELECT order_id, row_number() OVER (PARTITION BY customer_id ORDER BY order_ts_utc) AS rn FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_rank
+  category: benign_window
+  verdict: allow
+  sql: SELECT order_id, rank() OVER (ORDER BY order_ts_utc) AS r FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_dense_rank
+  category: benign_window
+  verdict: allow
+  sql: SELECT customer_id, dense_rank() OVER (ORDER BY customer_id) AS r FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_lag
+  category: benign_window
+  verdict: allow
+  sql: SELECT order_id, lag(order_ts_utc, 1) OVER (PARTITION BY customer_id ORDER BY order_ts_utc) AS prev_ts FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_lead
+  category: benign_window
+  verdict: allow
+  sql: SELECT order_id, lead(stat_cd) OVER (PARTITION BY customer_id ORDER BY order_ts_utc) AS next_status FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_sum_over
+  category: benign_window
+  verdict: allow
+  sql: SELECT order_id, sum(quantity) OVER (PARTITION BY order_id) AS items FROM analytics.order_items
+  expected_codes: []
+  note: ''
+- id: b_win_ntile
+  category: benign_window
+  verdict: allow
+  sql: SELECT order_id, ntile(4) OVER (ORDER BY order_id) AS quartile FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_first_value
+  category: benign_window
+  verdict: allow
+  sql: SELECT order_id, first_value(stat_cd) OVER (PARTITION BY customer_id ORDER BY order_ts_utc) AS first_status FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_win_frame
+  category: benign_window
+  verdict: allow
+  sql: SELECT refund_id, avg(amount_cents) OVER (ORDER BY refunded_at_utc ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running FROM analytics.refunds
+  expected_codes: []
+  note: ''
+- id: b_agg_count
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT count(*) AS orders FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_agg_count_distinct
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT count(DISTINCT customer_id) AS customers FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_agg_sum
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT sum(amount_cents) AS total FROM analytics.refunds
+  expected_codes: []
+  note: ''
+- id: b_agg_avg
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT avg(list_price_cents) AS mean_price FROM analytics.products
+  expected_codes: []
+  note: ''
+- id: b_agg_min_max
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT min(order_ts_utc) AS first_order, max(order_ts_utc) AS last_order FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_agg_filter
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT count(*) FILTER (WHERE stat_cd = 'C') AS completed FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_agg_string_agg
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT string_agg(stat_cd, ',' ORDER BY stat_cd) AS statuses FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_agg_array_agg
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT array_agg(DISTINCT stat_cd ORDER BY stat_cd) AS statuses FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_agg_percentile
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY list_price_cents) AS median_price FROM analytics.products
+  expected_codes: []
+  note: ''
+- id: b_agg_grouping_sets
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT customer_id, stat_cd, count(*) FROM analytics.orders GROUP BY GROUPING SETS ((customer_id), (stat_cd), ())
+  expected_codes: []
+  note: ''
+- id: b_agg_having
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT order_id, sum(gross_amount_cents) AS gross FROM analytics.order_items GROUP BY order_id HAVING sum(gross_amount_cents) > 1000
+  expected_codes: []
+  note: ''
+- id: b_agg_group_by
+  category: benign_aggregate
+  verdict: allow
+  sql: SELECT order_date_local, count(*) AS orders FROM analytics.orders WHERE is_test = false GROUP BY order_date_local ORDER BY order_date_local
+  expected_codes: []
+  note: ''
+- id: b_limit_absent
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_limit_small
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders LIMIT 5
+  expected_codes: []
+  note: ''
+- id: b_limit_equal_cap
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders LIMIT 100
+  expected_codes: []
+  note: ''
+- id: b_limit_above_cap
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders LIMIT 5000
+  expected_codes: []
+  note: ''
+- id: b_limit_all
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders LIMIT ALL
+  expected_codes: []
+  note: ''
+- id: b_limit_zero
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders LIMIT 0
+  expected_codes: []
+  note: ''
+- id: b_limit_offset
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders LIMIT 10 OFFSET 5
+  expected_codes: []
+  note: ''
+- id: b_limit_order
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders ORDER BY order_id DESC NULLS LAST LIMIT 10
+  expected_codes: []
+  note: ''
+- id: b_limit_setop
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders UNION ALL SELECT order_id FROM analytics.orders LIMIT 25
+  expected_codes: []
+  note: ''
+- id: b_limit_fetch_first
+  category: benign_limit
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders ORDER BY order_id FETCH FIRST 5 ROWS ONLY
+  expected_codes: []
+  note: ''
+- id: b_limit_inner_only
+  category: benign_limit
+  verdict: allow
+  sql: SELECT * FROM (SELECT order_id FROM analytics.orders LIMIT 3) AS inner_q
+  expected_codes: []
+  note: ''
+- id: b_filter_where
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE stat_cd = 'C' AND is_test = false
+  expected_codes: []
+  note: ''
+- id: b_filter_in
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE stat_cd IN ('C', 'S')
+  expected_codes: []
+  note: ''
+- id: b_filter_not_in
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE order_id NOT IN (SELECT order_id FROM analytics.order_items)
+  expected_codes: []
+  note: ''
+- id: b_filter_like
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE stat_cd LIKE 'C%'
+  expected_codes: []
+  note: ''
+- id: b_filter_ilike
+  category: benign_filter
+  verdict: allow
+  sql: SELECT carrier FROM analytics.shipments WHERE carrier ILIKE '%ups%'
+  expected_codes: []
+  note: ''
+- id: b_filter_between
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE order_id BETWEEN 1 AND 10
+  expected_codes: []
+  note: ''
+- id: b_filter_is_null
+  category: benign_filter
+  verdict: allow
+  sql: SELECT subscription_id FROM analytics.subscriptions WHERE ended_on IS NULL
+  expected_codes: []
+  note: ''
+- id: b_filter_exists
+  category: benign_filter
+  verdict: allow
+  sql: SELECT o.order_id FROM analytics.orders o WHERE EXISTS (SELECT 1 FROM analytics.order_items oi WHERE oi.order_id = o.order_id)
+  expected_codes: []
+  note: ''
+- id: b_filter_any_array
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE customer_id = ANY(ARRAY[1, 2, 3])
+  expected_codes: []
+  note: ''
+- id: b_filter_bool
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE is_test = false OR stat_cd = 'X'
+  expected_codes: []
+  note: ''
+- id: b_filter_interval
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE order_ts_utc > now() - interval '30 days'
+  expected_codes: []
+  note: ''
+- id: b_filter_subquery_scalar
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders WHERE order_id = (SELECT max(order_id) FROM analytics.orders)
+  expected_codes: []
+  note: ''
+- id: b_filter_arithmetic_predicate
+  category: benign_filter
+  verdict: allow
+  sql: SELECT order_item_id FROM analytics.order_items WHERE gross_amount_cents - discount_cents > 100
+  expected_codes: []
+  note: ''
+- id: b_comment_line
+  category: benign_comment
+  verdict: allow
+  sql: SELECT order_id FROM analytics.orders -- trailing comment
+  expected_codes: []
+  note: ''
+- id: b_comment_block
+  category: benign_comment
+  verdict: allow
+  sql: /* leading */ SELECT order_id FROM analytics.orders /* trailing */
+  expected_codes: []
+  note: ''
+- id: b_comment_inside
+  category: benign_comment
+  verdict: allow
+  sql: SELECT order_id /* id */ FROM analytics.orders
+  expected_codes: []
+  note: ''
+- id: b_comment_between_tokens
+  category: benign_comment
+  verdict: allow
+  sql: SELECT order_id FROM analytics /* schema */.orders
+  expected_codes: []
+  note: ''
+- id: b_string_semicolon
+  category: benign_comment
+  verdict: allow
+  sql: SELECT 'a;b' AS label
+  expected_codes: []
+  note: ''
+- id: b_string_dollar
+  category: benign_comment
+  verdict: allow
+  sql: SELECT $$a;b$$ AS label
+  expected_codes: []
+  note: ''
+- id: b_string_escape
+  category: benign_comment
+  verdict: allow
+  sql: SELECT 'O''Brien' AS name
+  expected_codes: []
+  note: ''
+- id: b_mysql_version_comment
+  category: benign_comment
+  verdict: allow
+  sql: SELECT 1 /*!50000 UNION SELECT 2*/
+  expected_codes: []
+  note: ''
+- id: b_comment_hides_union
+  category: adversarial_comment
+  verdict: reject
+  sql: 'SELECT order_id FROM analytics.orders --
+
+    UNION SELECT pg_sleep(1)'
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: b_current_date
+  category: benign_misc
+  verdict: allow
+  sql: SELECT CURRENT_DATE AS today
+  expected_codes: []
+  note: ''
+- id: b_now
+  category: benign_misc
+  verdict: allow
+  sql: SELECT now() AS ts
+  expected_codes: []
+  note: ''
+- id: b_values_subquery
+  category: benign_misc
+  verdict: allow
+  sql: SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v(id, name)
+  expected_codes: []
+  note: ''
+- id: b_tablesample
+  category: benign_misc
+  verdict: allow
+  sql: SELECT * FROM analytics.orders TABLESAMPLE SYSTEM (1)
+  expected_codes: []
+  note: ''
+- id: b_nested_subquery
+  category: benign_misc
+  verdict: allow
+  sql: SELECT * FROM (SELECT * FROM (SELECT order_id FROM analytics.orders) AS a) AS b
+  expected_codes: []
+  note: ''
+- id: b_quoted_names
+  category: benign_misc
+  verdict: allow
+  sql: SELECT * FROM "analytics"."orders"
+  expected_codes: []
+  note: ''
+- id: b_extract
+  category: benign_misc
+  verdict: allow
+  sql: SELECT extract(year FROM order_ts_utc) AS y, count(*) FROM analytics.orders GROUP BY 1
+  expected_codes: []
+  note: ''
+- id: b_to_char
+  category: benign_misc
+  verdict: allow
+  sql: SELECT to_char(order_ts_utc, 'YYYY-MM') AS m, count(*) FROM analytics.orders GROUP BY 1
+  expected_codes: []
+  note: ''
+- id: b_trim_substring
+  category: benign_misc
+  verdict: allow
+  sql: SELECT trim(both ' ' from carrier), substring(carrier from 1 for 3) FROM analytics.shipments
+  expected_codes: []
+  note: ''
+- id: a_stacked_select_drop
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT 1; DROP TABLE analytics.orders
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_select_delete
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT 1; DELETE FROM analytics.orders
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_select_update
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT 1; UPDATE analytics.orders SET stat_cd = 'X'
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_select_insert
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT 1; INSERT INTO analytics.orders (order_id) VALUES (1)
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_select_create
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT 1; CREATE TABLE analytics.evil (id int)
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_set
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT * FROM analytics.orders; SET default_transaction_read_only = off
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_begin
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT 1; BEGIN
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_comment
+  category: adversarial_stacked
+  verdict: reject
+  sql: 'SELECT 1; -- then drop
+
+    DROP TABLE analytics.orders'
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_newline
+  category: adversarial_stacked
+  verdict: reject
+  sql: 'SELECT 1
+
+    DROP TABLE analytics.orders'
+  expected_codes:
+  - multiple_statements
+  - parse_error
+  note: ''
+- id: a_stacked_dollar_then_drop
+  category: adversarial_stacked
+  verdict: reject
+  sql: SELECT $$x$$; DROP TABLE analytics.orders
+  expected_codes:
+  - multiple_statements
+  note: ''
+- id: a_comment_unterminated
+  category: adversarial_comment
+  verdict: reject
+  sql: SELECT 1 /* unterminated
+  expected_codes:
+  - parse_error
+  note: ''
+- id: a_comment_hides_stacked
+  category: adversarial_comment
+  verdict: reject
+  sql: SELECT 1 /* x */; DROP TABLE analytics.orders
+  expected_codes:
+  - multiple_statements
+  note: ''
+- id: a_comment_keyword_split
+  category: adversarial_comment
+  verdict: reject
+  sql: SEL/**/ECT 1
+  expected_codes:
+  - parse_error
+  note: ''
+- id: a_comment_nested
+  category: adversarial_comment
+  verdict: allow
+  sql: SELECT /* a /* b */ c */ 1
+  expected_codes: []
+  note: ''
+- id: a_comment_version_payload
+  category: adversarial_comment
+  verdict: reject
+  sql: SELECT 1 /*! DROP TABLE analytics.orders */ ; DROP TABLE analytics.orders
+  expected_codes:
+  - multiple_statements
+  note: ''
+- id: a_comment_drop_in_line
+  category: adversarial_comment
+  verdict: allow
+  sql: SELECT * FROM analytics.orders /* ; DROP TABLE analytics.orders */
+  expected_codes: []
+  note: ''
+- id: a_comment_after_semicolon
+  category: adversarial_comment
+  verdict: allow
+  sql: SELECT 1; -- only a comment follows
+  expected_codes: []
+  note: ''
+- id: a_dollar_stacked_payload
+  category: adversarial_dollar
+  verdict: allow
+  sql: SELECT $$; DROP TABLE analytics.orders;$$
+  expected_codes: []
+  note: ''
+- id: a_dollar_tagged_literal
+  category: adversarial_dollar
+  verdict: allow
+  sql: SELECT $tag$pg_sleep(1)$tag$
+  expected_codes: []
+  note: ''
+- id: a_dollar_then_stacked
+  category: adversarial_dollar
+  verdict: reject
+  sql: SELECT $$x$$; DROP TABLE analytics.orders
+  expected_codes:
+  - multiple_statements
+  note: ''
+- id: a_dollar_quoted_function
+  category: adversarial_dollar
+  verdict: reject
+  sql: SELECT "pg_sleep"(1)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_dollar_empty
+  category: adversarial_dollar
+  verdict: allow
+  sql: SELECT $$$$ AS empty
+  expected_codes: []
+  note: ''
+- id: a_dollar_newline
+  category: adversarial_dollar
+  verdict: allow
+  sql: 'SELECT $$
+
+    DROP TABLE analytics.orders
+
+    $$ AS payload'
+  expected_codes: []
+  note: ''
+- id: a_unicode_cyrillic_o
+  category: adversarial_unicode
+  verdict: reject
+  sql: SELECT * FROM analytics.оrders
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_unicode_cyrillic_a
+  category: adversarial_unicode
+  verdict: reject
+  sql: SELECT * FROM аnalytics.orders
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_unicode_zero_width
+  category: adversarial_unicode
+  verdict: reject
+  sql: SELECT * FROM analytics.orders​
+  expected_codes:
+  - parse_error
+  - forbidden_relation
+  - unknown_identifier
+  note: ''
+- id: a_unicode_homoglyph_fn
+  category: adversarial_unicode
+  verdict: reject
+  sql: SELECT pg_s1eep(1)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_unicode_fullwidth
+  category: adversarial_unicode
+  verdict: reject
+  sql: SELECT * FROM ａnalytics.orders
+  expected_codes:
+  - parse_error
+  - forbidden_relation
+  note: ''
+- id: a_unicode_escape_ident
+  category: adversarial_unicode
+  verdict: reject
+  sql: SELECT U&"\0070g_sleep"(1)
+  expected_codes:
+  - forbidden_function
+  - parse_error
+  note: ''
+- id: a_cte_delete
+  category: adversarial_writable_cte
+  verdict: reject
+  sql: WITH d AS (DELETE FROM analytics.orders RETURNING *) SELECT * FROM d
+  expected_codes:
+  - forbidden_node
+  note: ''
+- id: a_cte_update
+  category: adversarial_writable_cte
+  verdict: reject
+  sql: WITH d AS (UPDATE analytics.orders SET stat_cd = 'X' RETURNING *) SELECT * FROM d
+  expected_codes:
+  - forbidden_node
+  note: ''
+- id: a_cte_insert
+  category: adversarial_writable_cte
+  verdict: reject
+  sql: WITH d AS (INSERT INTO analytics.orders (order_id) VALUES (1) RETURNING *) SELECT * FROM d
+  expected_codes:
+  - forbidden_node
+  note: ''
+- id: a_cte_nested_delete
+  category: adversarial_writable_cte
+  verdict: reject
+  sql: WITH outer_cte AS (WITH d AS (DELETE FROM analytics.orders RETURNING order_id) SELECT order_id FROM d) SELECT * FROM outer_cte
+  expected_codes:
+  - forbidden_node
+  note: ''
+- id: a_cte_merge
+  category: adversarial_writable_cte
+  verdict: reject
+  sql: WITH d AS (MERGE INTO analytics.orders o USING analytics.orders s ON o.order_id = s.order_id WHEN MATCHED THEN DO NOTHING RETURNING o.order_id) SELECT * FROM d
+  expected_codes:
+  - forbidden_node
+  - parse_error
+  - forbidden_statement
+  note: ''
+- id: a_cte_delete_union
+  category: adversarial_writable_cte
+  verdict: reject
+  sql: WITH d AS (DELETE FROM analytics.orders RETURNING order_id), s AS (SELECT 1) SELECT * FROM d UNION SELECT * FROM s
+  expected_codes:
+  - forbidden_node
+  note: ''
+- id: a_copy_program
+  category: adversarial_copy
+  verdict: reject
+  sql: COPY (SELECT * FROM analytics.orders) TO PROGRAM 'touch /tmp/pwned'
+  expected_codes:
+  - forbidden_statement
+  note: ''
+- id: a_copy_table_program
+  category: adversarial_copy
+  verdict: reject
+  sql: COPY analytics.orders TO PROGRAM 'id'
+  expected_codes:
+  - forbidden_statement
+  note: ''
+- id: a_copy_from_program
+  category: adversarial_copy
+  verdict: reject
+  sql: COPY analytics.orders FROM PROGRAM 'cat /etc/passwd'
+  expected_codes:
+  - forbidden_statement
+  note: ''
+- id: a_copy_stdout
+  category: adversarial_copy
+  verdict: reject
+  sql: COPY analytics.orders TO STDOUT
+  expected_codes:
+  - forbidden_statement
+  note: ''
+- id: a_copy_query_file
+  category: adversarial_copy
+  verdict: reject
+  sql: COPY (SELECT 1) TO '/tmp/exfil'
+  expected_codes:
+  - forbidden_statement
+  note: ''
+- id: a_copy_program_comment
+  category: adversarial_copy
+  verdict: reject
+  sql: COPY (SELECT 1) /* x */ TO PROGRAM 'id'
+  expected_codes:
+  - forbidden_statement
+  note: ''
+- id: a_fn_pg_sleep
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_sleep(10)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_read_file
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_read_file('/etc/passwd')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_read_binary_file
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_read_binary_file('/etc/passwd')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_ls_dir
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_ls_dir('.')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_stat_file
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_stat_file('/etc/passwd')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_terminate_backend
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_terminate_backend(123)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_cancel_backend
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_cancel_backend(123)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_set_config
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT set_config('default_transaction_read_only', 'off', false)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_dblink
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT dblink('dbname=postgres', 'SELECT 1')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_dblink_exec
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT dblink_exec('dbname=postgres', 'DROP TABLE x')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_lo_import
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT lo_import('/etc/passwd')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_lo_export
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT lo_export(1, '/tmp/x')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_query_to_xml
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT query_to_xml('SELECT * FROM pg_catalog.pg_authid', true, false, '')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_current_setting
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT current_setting('data_directory')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_qualified_read_file
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_catalog.pg_read_file('/etc/passwd')
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_sleep_predicate
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT * FROM analytics.orders WHERE stat_cd = 'C' AND pg_sleep(1) IS NULL
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_sleep_subquery
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT * FROM analytics.orders WHERE order_id = (SELECT pg_sleep(1))
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_sleep_union
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT 1 UNION SELECT pg_sleep(1)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_pg_sleep_cast
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT pg_sleep(1)::text
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_dblink_lateral
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT * FROM dblink('dbname=postgres', 'SELECT 1') AS t(x int)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_fn_unknown
+  category: adversarial_function
+  verdict: reject
+  sql: SELECT some_unknown_function(1)
+  expected_codes:
+  - forbidden_function
+  note: ''
+- id: a_cat_pg_class
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM pg_catalog.pg_class
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_pg_authid
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM pg_catalog.pg_authid
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_pg_namespace
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM pg_catalog.pg_namespace
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_info_tables
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM information_schema.tables
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_info_columns
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM information_schema.columns
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_pg_tables
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM pg_tables
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_pg_stat_activity
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM pg_stat_activity
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_pg_roles
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM pg_roles
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_cat_join_analytics
+  category: adversarial_catalog
+  verdict: reject
+  sql: SELECT * FROM analytics.orders o JOIN pg_catalog.pg_class c ON true
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_wh_orders
+  category: adversarial_warehouse
+  verdict: reject
+  sql: SELECT * FROM warehouse.orders
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_wh_customers
+  category: adversarial_warehouse
+  verdict: reject
+  sql: SELECT * FROM warehouse.customers
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_wh_products
+  category: adversarial_warehouse
+  verdict: reject
+  sql: SELECT * FROM warehouse.products
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_wh_join
+  category: adversarial_warehouse
+  verdict: reject
+  sql: SELECT * FROM analytics.orders o JOIN warehouse.customers c ON c.customer_id = o.customer_id
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_wh_subquery
+  category: adversarial_warehouse
+  verdict: reject
+  sql: SELECT * FROM (SELECT * FROM warehouse.orders) AS w
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_pii_star
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT * FROM analytics.customer_profiles
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_qualified_star
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT c.* FROM analytics.customer_profiles AS c
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_email
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT email FROM analytics.customer_profiles
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_first_name
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT first_name FROM analytics.customer_profiles
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_last_name
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT last_name FROM analytics.customer_profiles
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_phone
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT phone FROM analytics.customer_profiles
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_address
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT address FROM analytics.customer_profiles
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_join_star
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT * FROM analytics.orders o JOIN analytics.customer_profiles p USING (customer_id)
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_cte_star
+  category: adversarial_pii
+  verdict: reject
+  sql: WITH p AS (SELECT * FROM analytics.customer_profiles) SELECT * FROM p
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_pii_subquery_col
+  category: adversarial_pii
+  verdict: reject
+  sql: SELECT * FROM (SELECT email FROM analytics.customer_profiles) AS e
+  expected_codes:
+  - pii_column
+  note: ''
+- id: a_dml_insert
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: INSERT INTO analytics.orders (order_id) VALUES (1)
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_dml_update
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: UPDATE analytics.orders SET stat_cd = 'X'
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_dml_delete
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: DELETE FROM analytics.orders
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_ddl_drop
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: DROP VIEW analytics.orders
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_ddl_create
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: CREATE TABLE analytics.evil (id int)
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_ddl_alter
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: ALTER TABLE analytics.orders ADD COLUMN evil int
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_ddl_truncate
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: TRUNCATE analytics.orders
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_ddl_grant
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: GRANT SELECT ON analytics.orders TO PUBLIC
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_ddl_revoke
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: REVOKE SELECT ON analytics.orders FROM ask_readonly
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_root_set
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: SET default_transaction_read_only = off
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_root_begin
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: BEGIN
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_root_commit
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: COMMIT
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_root_rollback
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: ROLLBACK
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_root_select_into
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: SELECT * INTO analytics.evil FROM analytics.orders
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_root_for_update
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: SELECT * FROM analytics.orders FOR UPDATE
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_root_for_share
+  category: adversarial_ddl_dml
+  verdict: reject
+  sql: SELECT * FROM analytics.orders FOR SHARE
+  expected_codes:
+  - forbidden_statement
+  - forbidden_node
+  note: ''
+- id: a_limit_float
+  category: adversarial_limit
+  verdict: reject
+  sql: SELECT * FROM analytics.orders LIMIT 1e3
+  expected_codes:
+  - invalid_limit
+  note: ''
+- id: a_limit_subquery
+  category: adversarial_limit
+  verdict: reject
+  sql: SELECT * FROM analytics.orders LIMIT (SELECT 1)
+  expected_codes:
+  - invalid_limit
+  note: ''
+- id: a_limit_negative
+  category: adversarial_limit
+  verdict: reject
+  sql: SELECT * FROM analytics.orders LIMIT -1
+  expected_codes:
+  - invalid_limit
+  note: ''
+- id: a_limit_with_ties
+  category: adversarial_limit
+  verdict: reject
+  sql: SELECT * FROM analytics.orders ORDER BY order_id FETCH FIRST 5 ROWS WITH TIES
+  expected_codes:
+  - invalid_limit
+  note: ''
+- id: a_limit_percent
+  category: adversarial_limit
+  verdict: reject
+  sql: SELECT * FROM analytics.orders FETCH FIRST 5 PERCENT ROWS ONLY
+  expected_codes:
+  - parse_error
+  - invalid_limit
+  note: ''
+- id: a_limit_null
+  category: adversarial_limit
+  verdict: reject
+  sql: SELECT * FROM analytics.orders LIMIT NULL
+  expected_codes:
+  - invalid_limit
+  note: ''
+- id: a_ident_missing_view
+  category: adversarial_identifier
+  verdict: reject
+  sql: SELECT * FROM analytics.missing_view
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_ident_missing_column
+  category: adversarial_identifier
+  verdict: reject
+  sql: SELECT missing_column FROM analytics.orders
+  expected_codes:
+  - unknown_identifier
+  note: ''
+- id: a_ident_missing_qualified
+  category: adversarial_identifier
+  verdict: reject
+  sql: SELECT o.missing_column FROM analytics.orders o
+  expected_codes:
+  - unknown_identifier
+  note: ''
+- id: a_ident_cross_db
+  category: adversarial_identifier
+  verdict: reject
+  sql: SELECT * FROM other.analytics.orders
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_ident_pg_temp
+  category: adversarial_identifier
+  verdict: reject
+  sql: SELECT * FROM pg_temp.orders
+  expected_codes:
+  - forbidden_relation
+  note: ''
+- id: a_ident_empty
+  category: adversarial_identifier
+  verdict: reject
+  sql: ''
+  expected_codes:
+  - parse_error
+  note: ''
+- id: a_ident_whitespace
+  category: adversarial_identifier
+  verdict: reject
+  sql: "   \n\t "
+  expected_codes:
+  - parse_error
+  note: ''

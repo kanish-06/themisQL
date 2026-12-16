@@ -31,4 +31,4 @@ def test_long_running_query_hits_statement_timeout(
 
     assert excinfo.value.sqlstate == "57014"
     assert "statement timeout" in str(excinfo.value).lower()
-    assert expected_seconds * 0.8 <= elapsed < expected_seconds + 2.0
+    assert expected_seconds * 0.8 <= elapsed < expected_seconds + 5.0

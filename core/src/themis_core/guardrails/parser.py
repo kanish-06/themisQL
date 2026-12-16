@@ -73,7 +73,11 @@ def parse_and_cross_check(sql: str, *, dialect: str = "postgres") -> ParsedQuery
             f"sqlglot could not parse SQL: {_first_line(exc)}",
         ) from exc
 
-    statements = [cast(exp.Expression, statement) for statement in parsed if statement is not None]
+    statements = [
+        cast(exp.Expression, statement)
+        for statement in parsed
+        if statement is not None and not isinstance(statement, exp.Semicolon)
+    ]
     if not statements:
         raise GuardrailRejection(
             GuardrailRejectionCode.PARSE_ERROR,
@@ -125,7 +129,32 @@ def parse_and_cross_check(sql: str, *, dialect: str = "postgres") -> ParsedQuery
 
 
 def verify_pglast_output(sql: str) -> None:
-    """Ensure serialized AST output parses cleanly as exactly one statement."""
+    """Ensure serialized AST output re-parses as exactly one SELECT in both parsers."""
+
+    try:
+        sqlglot_statements = [
+            statement
+            for statement in sqlglot.parse(sql, read="postgres")
+            if statement is not None and not isinstance(statement, exp.Semicolon)
+        ]
+    except Exception as exc:
+        raise GuardrailRejection(
+            GuardrailRejectionCode.SERIALIZATION_ERROR,
+            f"serialized SQL failed sqlglot parsing: {_first_line(exc)}",
+        ) from exc
+    if len(sqlglot_statements) != 1:
+        raise GuardrailRejection(
+            GuardrailRejectionCode.SERIALIZATION_ERROR,
+            f"serialized SQL parsed as {len(sqlglot_statements)} sqlglot statements, expected 1",
+        )
+    if not isinstance(sqlglot_statements[0], SELECT_AST_TYPES):
+        raise GuardrailRejection(
+            GuardrailRejectionCode.SERIALIZATION_ERROR,
+            (
+                "serialized SQL root is not a SELECT statement: "
+                f"sqlglot={type(sqlglot_statements[0]).__name__}"
+            ),
+        )
 
     try:
         statements = pglast.parse_sql(sql)
