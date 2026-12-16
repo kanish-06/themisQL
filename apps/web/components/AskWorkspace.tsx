@@ -16,6 +16,7 @@ import ExamplePrompts from "./ExamplePrompts";
 import PipelineTimeline from "./PipelineTimeline";
 import RejectionPanels from "./RejectionPanels";
 import ResultsPanel from "./ResultsPanel";
+import ThemeToggle from "./ThemeToggle";
 
 interface ErrorState {
   code?: string;
@@ -191,7 +192,7 @@ export default function AskWorkspace() {
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <div className="flex items-center gap-3">
-            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-900 text-white shadow-lg shadow-indigo-900/15">
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--primary)] text-[var(--text-inverse)] shadow-lg shadow-[var(--primary)]/15">
               <svg
                 viewBox="0 0 24 24"
                 fill="none"
@@ -204,26 +205,29 @@ export default function AskWorkspace() {
               </svg>
             </span>
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-indigo-600">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[var(--primary)]">
                 themisQL
               </p>
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
+              <h1 className="text-2xl font-bold tracking-tight text-[var(--text)] sm:text-3xl">
                 Ask your data. See the proof.
               </h1>
             </div>
           </div>
-          <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600">
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-[var(--text-muted)]">
             Plain-English analytics over the seeded warehouse with validated read-only SQL,
             grounded summaries, semantic glossary bindings and one-click replay without the LLM.
           </p>
         </div>
-        <div className="rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-[11px] text-slate-500 shadow-sm backdrop-blur">
-          <p className="font-semibold uppercase tracking-wide text-slate-400">API endpoint</p>
-          <p className="mt-0.5 font-mono text-slate-700">{API_BASE_URL}</p>
+        <div className="flex items-center gap-3">
+          <ThemeToggle />
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)]/80 px-3 py-2 text-[11px] text-[var(--text-muted)] shadow-sm backdrop-blur">
+            <p className="font-semibold uppercase tracking-wide text-[var(--text-muted)]">API endpoint</p>
+            <p className="mt-0.5 font-mono text-[var(--text)]">{API_BASE_URL}</p>
+          </div>
         </div>
       </header>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] p-4 shadow-sm sm:p-6">
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -231,10 +235,10 @@ export default function AskWorkspace() {
           }}
         >
           <div className="flex items-center justify-between gap-3">
-            <label htmlFor="question" className="text-sm font-semibold text-slate-900">
+            <label htmlFor="question" className="text-sm font-semibold text-[var(--text)]">
               Ask a question about your data
             </label>
-            <span className="text-[11px] text-slate-400">{question.length}/4000</span>
+            <span className="text-[11px] text-[var(--text-muted)]">{question.length}/4000</span>
           </div>
           <textarea
             ref={textareaRef}
@@ -251,7 +255,7 @@ export default function AskWorkspace() {
             maxLength={4000}
             disabled={loading}
             placeholder="e.g. What was net revenue by month in 2024?"
-            className="mt-2 w-full resize-y rounded-xl border border-slate-300 bg-slate-50/60 px-3.5 py-3 text-sm leading-6 text-slate-900 shadow-inner outline-none transition placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:ring-2 focus:ring-indigo-100 disabled:opacity-60"
+            className="mt-2 w-full resize-y rounded-xl border border-[var(--border)] bg-[var(--bg-muted)]/60 px-3.5 py-3 text-sm leading-6 text-[var(--text)] shadow-inner outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--primary)] focus:bg-[var(--bg-elevated)] focus:ring-2 focus:ring-[var(--primary)]/20 disabled:opacity-60"
           />
 
           <div className="mt-4 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
@@ -272,24 +276,24 @@ export default function AskWorkspace() {
                   textareaRef.current?.focus();
                 }}
                 disabled={loading && !question}
-                className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50"
+                className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-sm font-medium text-[var(--text-muted)] transition hover:border-[var(--primary)] hover:bg-[var(--bg-muted)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
               >
                 Clear
               </button>
               <button
                 type="submit"
                 disabled={loading || question.trim().length === 0}
-                className="inline-flex min-w-[150px] items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-600/20 transition hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:opacity-50"
+                className="inline-flex min-w-[150px] items-center justify-center gap-2 rounded-xl bg-[var(--primary)] px-4 py-2.5 text-sm font-semibold text-[var(--text-inverse)] shadow-sm shadow-[var(--primary)]/20 transition hover:bg-[var(--primary-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 disabled:opacity-50"
               >
                 {loading ? (
                   <>
-                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+                    <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--text-inverse)]/40 border-t-[var(--text-inverse)]" />
                     Running…
                   </>
                 ) : (
                   <>
                     Ask themisQL
-                    <span className="text-indigo-200" aria-hidden="true">
+                    <span className="text-[var(--primary-light)]" aria-hidden="true">
                       ⌘↵
                     </span>
                   </>
@@ -299,7 +303,7 @@ export default function AskWorkspace() {
           </div>
         </form>
 
-        <div className="mt-5 border-t border-slate-100 pt-4">
+        <div className="mt-5 border-t border-[var(--border-muted)] pt-4">
           <ExamplePrompts onSelect={handleSelectExample} disabled={loading} />
         </div>
       </section>
@@ -309,15 +313,15 @@ export default function AskWorkspace() {
       ) : null}
 
       {error ? (
-        <section className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 shadow-sm">
-          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-rose-600 text-sm font-bold text-white">
+        <section className="flex items-start gap-3 rounded-2xl border border-[var(--danger)]/30 bg-[var(--danger-light)] p-4 shadow-sm">
+          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--danger)] text-sm font-bold text-[var(--text-inverse)]">
             !
           </span>
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-rose-900">Request failed</p>
-            <p className="mt-0.5 text-sm text-rose-800">{error.message}</p>
+            <p className="text-sm font-semibold text-[var(--danger-text)]">Request failed</p>
+            <p className="mt-0.5 text-sm text-[var(--danger-text)]/90">{error.message}</p>
             {error.code ? (
-              <span className="mt-1.5 inline-flex rounded-md bg-rose-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-700 ring-1 ring-rose-200">
+              <span className="mt-1.5 inline-flex rounded-md bg-[var(--danger)]/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--danger-text)] ring-1 ring-[var(--danger)]/30">
                 {error.code}
               </span>
             ) : null}
@@ -355,16 +359,16 @@ export default function AskWorkspace() {
           ].map((item) => (
             <div
               key={item.title}
-              className="rounded-2xl border border-slate-200 bg-white/80 p-4 shadow-sm backdrop-blur"
+              className="rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)]/80 p-4 shadow-sm backdrop-blur"
             >
-              <h2 className="text-sm font-semibold text-slate-900">{item.title}</h2>
-              <p className="mt-1.5 text-xs leading-5 text-slate-600">{item.text}</p>
+              <h2 className="text-sm font-semibold text-[var(--text)]">{item.title}</h2>
+              <p className="mt-1.5 text-xs leading-5 text-[var(--text-muted)]">{item.text}</p>
             </div>
           ))}
         </section>
       ) : null}
 
-      <footer className="pb-4 text-center text-[11px] text-slate-400">
+      <footer className="pb-4 text-center text-[11px] text-[var(--text-muted)]">
         Local demo · read-only analytics sandbox · model output is treated as untrusted SQL
       </footer>
     </div>

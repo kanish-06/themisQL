@@ -1,7 +1,75 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
+  --bg: #f8fafc;
+  --bg-elevated: #ffffff;
+  --bg-muted: #f1f5f9;
+  --border: #e2e8f0;
+  --border-muted: #f1f5f9;
+  --text: #0f172a;
+  --text-muted: #64748b;
+  --text-inverse: #f8fafc;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-light: #eef2ff;
+  --primary-text: #3730a3;
+  --success: #059669;
+  --success-light: #ecfdf5;
+  --success-text: #065f46;
+  --warning: #d97706;
+  --warning-light: #fffbeb;
+  --warning-text: #92400e;
+  --danger: #dc2626;
+  --danger-light: #fef2f2;
+  --danger-text: #991b1b;
+  --info: #0ea5e9;
+  --info-light: #f0f9ff;
+  --info-text: #075985;
+  --code-bg: #0f172a;
+  --code-text: #e2e8f0;
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --focus-ring: #4f46e5;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #cbd5e1;
+}
+
+[data-theme="dark"],
+html.dark {
+  --bg: #090d16;
+  --bg-elevated: #111827;
+  --bg-muted: #1f2937;
+  --border: #374151;
+  --border-muted: #1f2937;
+  --text: #f3f4f6;
+  --text-muted: #9ca3af;
+  --text-inverse: #090d16;
+  --primary: #818cf8;
+  --primary-hover: #6366f1;
+  --primary-light: #1e1b4b;
+  --primary-text: #c7d2fe;
+  --success: #34d399;
+  --success-light: #064e3b;
+  --success-text: #a7f3d0;
+  --warning: #fbbf24;
+  --warning-light: #451a03;
+  --warning-text: #fde68a;
+  --danger: #f87171;
+  --danger-light: #450a0a;
+  --danger-text: #fecaca;
+  --info: #38bdf8;
+  --info-light: #0c4a6e;
+  --info-text: #bae6fd;
+  --code-bg: #0b0f1a;
+  --code-text: #f1f5f9;
+  --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.3);
+  --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.4), 0 1px 2px -1px rgb(0 0 0 / 0.3);
+  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.4), 0 4px 6px -4px rgb(0 0 0 / 0.3);
+  --focus-ring: #818cf8;
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: #4b5563;
 }
 
 html {
@@ -16,9 +84,8 @@ body {
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
-  background-image:
-    radial-gradient(circle at 1px 1px, rgb(148 163 184 / 0.18) 1px, transparent 0);
-  background-size: 24px 24px;
+  background-color: var(--bg);
+  color: var(--text);
 }
 
 code,
@@ -43,7 +110,7 @@ button:disabled {
 }
 
 ::selection {
-  background-color: rgb(199 210 254);
+  background-color: rgb(199 210 254 / 0.4);
 }
 
 @keyframes pulse-ring {
@@ -64,5 +131,17 @@ button:disabled {
 
 .scrollbar-thin {
   scrollbar-width: thin;
-  scrollbar-color: rgb(203 213 225) transparent;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Ensure transitions are smooth for theme switch */
+*,
+*::before,
+*::after {
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
 }

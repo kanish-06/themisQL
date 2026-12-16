@@ -17,7 +17,7 @@ function renderInlineMarkdown(text: string): ReactNode[] {
       return (
         <code
           key={`${index}-${part}`}
-          className="rounded bg-indigo-50 px-1 py-0.5 font-mono text-[0.85em] text-indigo-800"
+          className="rounded bg-[var(--primary-light)] px-1 py-0.5 font-mono text-[0.85em] text-[var(--primary-text)]"
         >
           {part.slice(1, -1)}
         </code>
@@ -40,13 +40,13 @@ export default function SummaryCallout({
     <section
       className={`rounded-2xl border p-4 sm:p-5 ${
         groundingFailed
-          ? "border-amber-200 bg-amber-50/80"
-          : "border-indigo-200 bg-gradient-to-br from-indigo-50 via-white to-sky-50"
+          ? "border-[var(--warning)]/30 bg-[var(--warning-light)]/80"
+          : "border-[var(--primary)]/30 bg-gradient-to-br from-[var(--primary-light)] via-[var(--bg-elevated)] to-[var(--info-light)]"
       }`}
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--primary)] text-[var(--text-inverse)] shadow-sm">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -59,25 +59,25 @@ export default function SummaryCallout({
               <path d="m8.5 12 2.2 2.2 4.8-4.8" />
             </svg>
           </span>
-          <h2 className="text-sm font-semibold text-slate-900">Grounded summary</h2>
+          <h2 className="text-sm font-semibold text-[var(--text)]">Grounded summary</h2>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {grounding ? (
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                 groundingPassed
-                  ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
-                  : "bg-amber-100 text-amber-800 ring-1 ring-amber-300"
+                  ? "bg-[var(--success-light)] text-[var(--success-text)] ring-1 ring-[var(--success)]/30"
+                  : "bg-[var(--warning-light)] text-[var(--warning-text)] ring-1 ring-[var(--warning)]/30"
               }`}
             >
               {groundingPassed ? "✓ Programmatically grounded" : "Summary withheld"}
             </span>
           ) : (
-            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
+            <span className="rounded-full bg-[var(--bg-muted)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
               Table-only answer
             </span>
           )}
-          <span className="text-[11px] text-slate-500">
+          <span className="text-[11px] text-[var(--text-muted)]">
             {rowCount} {rowCount === 1 ? "row" : "rows"}
             {truncated ? " · truncated to row cap" : ""}
           </span>
@@ -86,9 +86,9 @@ export default function SummaryCallout({
 
       <div className="mt-3">
         {summary ? (
-          <p className="text-base leading-7 text-slate-800">{renderInlineMarkdown(summary)}</p>
+          <p className="text-base leading-7 text-[var(--text)]">{renderInlineMarkdown(summary)}</p>
         ) : (
-          <p className="text-sm leading-6 text-slate-600">
+          <p className="text-sm leading-6 text-[var(--text-muted)]">
             {groundingFailed
               ? "The presenter withheld its narrative because a numeric or entity claim could not be grounded in the returned rows. Inspect the warnings and the table below."
               : "No narrative summary was produced for this answer. The returned rows are shown below."}
@@ -97,14 +97,14 @@ export default function SummaryCallout({
       </div>
 
       {grounding ? (
-        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-200/70 pt-3 text-[11px] text-slate-500">
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-muted)]/70 pt-3 text-[11px] text-[var(--text-muted)]">
           <span>
-            Checked <strong className="font-semibold text-slate-700">{grounding.numbers_checked}</strong>{" "}
+            Checked <strong className="font-semibold text-[var(--text)]">{grounding.numbers_checked}</strong>{" "}
             numeric {grounding.numbers_checked === 1 ? "claim" : "claims"}
           </span>
           <span>
             Checked{" "}
-            <strong className="font-semibold text-slate-700">{grounding.entities_checked}</strong>{" "}
+            <strong className="font-semibold text-[var(--text)]">{grounding.entities_checked}</strong>{" "}
             entity {grounding.entities_checked === 1 ? "claim" : "claims"}
           </span>
           {grounding.reason ? <span>Reason: {grounding.reason}</span> : null}

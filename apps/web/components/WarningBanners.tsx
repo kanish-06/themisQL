@@ -31,7 +31,7 @@ export default function WarningBanners({
   return (
     <section className="space-y-3" aria-label="Answer warnings">
       {terminalState === "DONE_WITH_WARNINGS" || terminalState === "done_with_warnings" ? (
-        <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--warning)]/30 bg-[var(--warning-light)] px-3 py-2 text-xs font-semibold text-[var(--warning-text)]">
           <svg
             viewBox="0 0 24 24"
             fill="none"
@@ -47,16 +47,16 @@ export default function WarningBanners({
       ) : null}
 
       {showGrounding ? (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5">
+        <div className="rounded-xl border border-[var(--warning)]/30 bg-[var(--warning-light)] p-3.5">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-md bg-amber-200/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-900">
+            <span className="rounded-md bg-[var(--warning)]/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--warning-text)]">
               summary_grounding_failed
             </span>
-            <p className="text-sm font-semibold text-amber-900">
+            <p className="text-sm font-semibold text-[var(--warning-text)]">
               {warningLabel(groundingCode)}
             </p>
           </div>
-          <p className="mt-1 text-xs leading-5 text-amber-800">
+          <p className="mt-1 text-xs leading-5 text-[var(--warning-text)]/90">
             {grounding?.reason
               ? grounding.reason
               : "An ungrounded numeric or entity claim was detected, so the narrative summary was dropped and the result degraded to table-only."}
@@ -66,13 +66,13 @@ export default function WarningBanners({
               {grounding.issues.map((issue, index) => (
                 <li
                   key={`${issue.kind}-${issue.claim}-${index}`}
-                  className="rounded-lg bg-white/70 px-2.5 py-2 text-xs text-amber-950 ring-1 ring-amber-200"
+                  className="rounded-lg bg-[var(--bg-elevated)]/70 px-2.5 py-2 text-xs text-[var(--warning-text)] ring-1 ring-[var(--warning)]/30"
                 >
-                  <span className="mr-1.5 rounded bg-amber-100 px-1 py-0.5 font-mono text-[10px] uppercase text-amber-800">
+                  <span className="mr-1.5 rounded bg-[var(--warning)]/20 px-1 py-0.5 font-mono text-[10px] uppercase text-[var(--warning-text)]">
                     {issue.kind}
                   </span>
                   <span className="font-semibold">“{issue.claim}”</span>
-                  <span className="text-amber-800"> — {issue.message}</span>
+                  <span className="text-[var(--warning-text)]/80"> — {issue.message}</span>
                 </li>
               ))}
             </ul>
@@ -81,17 +81,17 @@ export default function WarningBanners({
       ) : null}
 
       {otherWarnings.length > 0 ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
-          <p className="text-xs font-semibold uppercase tracking-wide text-amber-900">
+        <div className="rounded-xl border border-[var(--warning)]/30 bg-[var(--warning-light)]/70 p-3.5">
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--warning-text)]">
             Structured warnings
           </p>
           <ul className="mt-2 flex flex-wrap gap-2">
             {otherWarnings.map((warning) => (
               <li
                 key={warning}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-white px-2.5 py-1.5 text-xs text-amber-900 ring-1 ring-amber-200"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--warning-text)] ring-1 ring-[var(--warning)]/30"
               >
-                <span className="rounded bg-amber-100 px-1 py-0.5 font-mono text-[10px] text-amber-800">
+                <span className="rounded bg-[var(--warning)]/20 px-1 py-0.5 font-mono text-[10px] text-[var(--warning-text)]">
                   {warning}
                 </span>
                 <span className="truncate">{warningLabel(warning)}</span>

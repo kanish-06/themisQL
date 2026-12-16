@@ -31,7 +31,7 @@ const EXAMPLES: Array<{ label: string; prompt: string }> = [
 export default function ExamplePrompts({ onSelect, disabled = false }: ExamplePromptsProps) {
   return (
     <div>
-      <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
+      <p className="mb-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
         Try an example
       </p>
       <div className="flex flex-wrap gap-2">
@@ -42,7 +42,7 @@ export default function ExamplePrompts({ onSelect, disabled = false }: ExamplePr
             disabled={disabled}
             onClick={() => onSelect(example.prompt)}
             title={example.prompt}
-            className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-60"
+            className="rounded-full border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-muted)] transition hover:border-[var(--primary)] hover:bg-[var(--primary-light)] hover:text-[var(--primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-60"
           >
             {example.label}
           </button>

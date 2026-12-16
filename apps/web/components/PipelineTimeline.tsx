@@ -51,11 +51,11 @@ export default function PipelineTimeline({
   const latestEvent = sortedEvents.length > 0 ? sortedEvents[sortedEvents.length - 1] : null;
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white/90 p-4 shadow-sm backdrop-blur sm:p-5">
+    <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)]/90 p-4 shadow-sm backdrop-blur sm:p-5">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900">Pipeline timeline</h2>
-          <p className="text-xs text-slate-500">
+          <h2 className="text-sm font-semibold text-[var(--text)]">Pipeline timeline</h2>
+          <p className="text-xs text-[var(--text-muted)]">
             Live state-machine transitions from the orchestrator
           </p>
         </div>
@@ -63,30 +63,30 @@ export default function PipelineTimeline({
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
               terminalIsError
-                ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
-                : terminal === "DONE_WITH_WARNINGS"
-                  ? "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
-                  : "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                ? "bg-[var(--danger-light)] text-[var(--danger-text)] ring-1 ring-[var(--danger)]/30"
+                : terminal === "done_with_warnings"
+                  ? "bg-[var(--warning-light)] text-[var(--warning-text)] ring-1 ring-[var(--warning)]/30"
+                  : "bg-[var(--success-light)] text-[var(--success-text)] ring-1 ring-[var(--success)]/30"
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 terminalIsError
-                  ? "bg-rose-500"
-                  : terminal === "DONE_WITH_WARNINGS"
-                    ? "bg-amber-500"
-                    : "bg-emerald-500"
+                  ? "bg-[var(--danger)]"
+                  : terminal === "done_with_warnings"
+                    ? "bg-[var(--warning)]"
+                    : "bg-[var(--success)]"
               }`}
             />
             {humanizeToken(terminal)}
           </span>
         ) : loading ? (
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-indigo-200">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--primary-light)] px-2.5 py-1 text-xs font-semibold text-[var(--primary-text)] ring-1 ring-[var(--primary)]/30">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--primary)]" />
             Running
           </span>
         ) : (
-          <span className="text-xs text-slate-400">Waiting for a question</span>
+          <span className="text-xs text-[var(--text-muted)]">Waiting for a question</span>
         )}
       </div>
 
@@ -102,7 +102,7 @@ export default function PipelineTimeline({
             !loading &&
             terminalIsError &&
             lastStage === stage.key &&
-            terminal !== "NEEDS_CLARIFICATION";
+            terminal !== "needs_clarification";
 
           return (
             <li
@@ -110,30 +110,30 @@ export default function PipelineTimeline({
               title={latestStageEvent?.detail ?? undefined}
               className={`relative rounded-xl border p-2.5 transition ${
                 isFailed
-                  ? "border-rose-300 bg-rose-50"
+                  ? "border-[var(--danger)]/30 bg-[var(--danger-light)]"
                   : isCurrent
-                    ? "stage-active border-indigo-400 bg-indigo-50"
+                    ? "stage-active border-[var(--primary)] bg-[var(--primary-light)]"
                     : visited
-                      ? "border-emerald-200 bg-emerald-50/70"
-                      : "border-slate-200 bg-slate-50/80"
+                      ? "border-[var(--success)]/30 bg-[var(--success-light)]/70"
+                      : "border-[var(--border)] bg-[var(--bg-muted)]/80"
               }`}
             >
               <div className="flex items-center justify-between gap-1">
                 <span
                   className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold ${
                     isFailed
-                      ? "bg-rose-600 text-white"
+                      ? "bg-[var(--danger)] text-[var(--text-inverse)]"
                       : isCurrent
-                        ? "bg-indigo-600 text-white"
+                        ? "bg-[var(--primary)] text-[var(--text-inverse)]"
                         : visited
-                          ? "bg-emerald-600 text-white"
-                          : "bg-slate-200 text-slate-500"
+                          ? "bg-[var(--success)] text-[var(--text-inverse)]"
+                          : "bg-[var(--bg-muted)] text-[var(--text-muted)]"
                   }`}
                 >
                   {isFailed ? "!" : visited ? "✓" : index + 1}
                 </span>
                 {count > 1 ? (
-                  <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 ring-1 ring-slate-200">
+                  <span className="rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-muted)] ring-1 ring-[var(--border)]">
                     ×{count}
                   </span>
                 ) : null}
@@ -141,17 +141,17 @@ export default function PipelineTimeline({
               <p
                 className={`mt-2 truncate text-xs font-semibold ${
                   isFailed
-                    ? "text-rose-800"
+                    ? "text-[var(--danger-text)]"
                     : isCurrent
-                      ? "text-indigo-800"
+                      ? "text-[var(--primary-text)]"
                       : visited
-                        ? "text-emerald-800"
-                        : "text-slate-500"
+                        ? "text-[var(--success-text)]"
+                        : "text-[var(--text-muted)]"
                 }`}
               >
                 {stage.label}
               </p>
-              <p className="mt-0.5 truncate text-[10px] text-slate-500">
+              <p className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
                 {latestStageEvent
                   ? latestStageEvent.detail || "completed"
                   : isCurrent
@@ -164,9 +164,9 @@ export default function PipelineTimeline({
       </ol>
 
       {latestEvent && latestEvent.to_state !== lastStage ? (
-        <p className="mt-3 text-xs text-slate-500">
+        <p className="mt-3 text-xs text-[var(--text-muted)]">
           Latest transition:{" "}
-          <span className="font-mono font-medium text-slate-700">
+          <span className="font-mono font-medium text-[var(--text)]">
             {latestEvent.from_state ?? "START"} → {latestEvent.to_state}
           </span>{" "}
           {latestEvent.detail ? `— ${latestEvent.detail}` : ""}

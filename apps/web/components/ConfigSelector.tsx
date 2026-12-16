@@ -44,10 +44,10 @@ export default function ConfigSelector({ value, onChange, disabled = false }: Co
   return (
     <div>
       <div className="mb-2 flex items-center justify-between gap-3">
-        <span className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">
+        <span className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
           Pipeline preset
         </span>
-        <span className="text-xs text-slate-400">Higher presets add deterministic guardrails</span>
+        <span className="text-xs text-[var(--text-muted)]">Higher presets add deterministic guardrails</span>
       </div>
       <div
         role="radiogroup"
@@ -64,29 +64,29 @@ export default function ConfigSelector({ value, onChange, disabled = false }: Co
               aria-checked={selected}
               disabled={disabled}
               onClick={() => onChange(option.value)}
-              className={`rounded-xl border p-3 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:opacity-60 ${
+              className={`rounded-xl border p-3 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 disabled:opacity-60 ${
                 selected
-                  ? "border-indigo-500 bg-indigo-50 shadow-sm ring-1 ring-indigo-500"
-                  : "border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50/40"
+                  ? "border-[var(--primary)] bg-[var(--primary-light)] shadow-sm ring-1 ring-[var(--primary)]"
+                  : "border-[var(--border)] bg-[var(--bg-elevated)] hover:border-[var(--primary)] hover:bg-[var(--primary-light)]/40"
               }`}
             >
               <span className="flex items-center justify-between gap-2">
                 <span
                   className={`inline-flex rounded-md px-1.5 py-0.5 text-xs font-bold ${
-                    selected ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"
+                    selected ? "bg-[var(--primary)] text-[var(--text-inverse)]" : "bg-[var(--bg-muted)] text-[var(--text)]"
                   }`}
                 >
                   {option.label}
                 </span>
                 <span
                   className={`text-[10px] font-semibold uppercase tracking-wide ${
-                    selected ? "text-indigo-600" : "text-slate-400"
+                    selected ? "text-[var(--primary)]" : "text-[var(--text-muted)]"
                   }`}
                 >
                   {option.name}
                 </span>
               </span>
-              <span className="mt-2 block text-xs leading-5 text-slate-600">
+              <span className="mt-2 block text-xs leading-5 text-[var(--text-muted)]">
                 {option.description}
               </span>
             </button>

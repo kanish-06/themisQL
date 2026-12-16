@@ -58,9 +58,9 @@ export default function RejectionPanels({
         : ambiguityOptions;
 
     return (
-      <section className="rounded-2xl border border-sky-200 bg-sky-50/70 p-5 shadow-sm">
+      <section className="rounded-2xl border border-[var(--info)]/30 bg-[var(--info-light)]/70 p-5 shadow-sm">
         <div className="flex items-start gap-3">
-          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-600 text-white">
+          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--info)] text-white">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -75,20 +75,20 @@ export default function RejectionPanels({
             </svg>
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-sky-700">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--info-text)]">
               Needs clarification
             </p>
-            <h2 className="mt-1 text-base font-semibold text-slate-900">
+            <h2 className="mt-1 text-base font-semibold text-[var(--text)]">
               The question is ambiguous
             </h2>
-            <p className="mt-1 text-sm leading-6 text-slate-600">
+            <p className="mt-1 text-sm leading-6 text-[var(--text-muted)]">
               {response.clarification?.message ||
                 "A glossary term matched more than one certified metric. Pick an interpretation to re-ask the question."}
             </p>
 
             {options.length > 0 ? (
               <div className="mt-4">
-                <p className="mb-2 text-xs font-semibold text-slate-600">
+                <p className="mb-2 text-xs font-semibold text-[var(--text-muted)]">
                   Click a candidate to clarify and re-run:
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -98,7 +98,7 @@ export default function RejectionPanels({
                       type="button"
                       disabled={disabled}
                       onClick={() => onClarificationPick(option)}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-sky-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-sky-800 shadow-sm transition hover:bg-sky-600 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--info)]/30 bg-[var(--bg-elevated)] px-3.5 py-1.5 text-xs font-semibold text-[var(--info-text)] shadow-sm transition hover:bg-[var(--info)] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--info)] focus-visible:ring-offset-2 disabled:opacity-50"
                     >
                       {option.label}
                       <span aria-hidden="true">→</span>
@@ -111,8 +111,8 @@ export default function RejectionPanels({
             {response.provenance?.metric_bindings?.ambiguities.length ? (
               <ul className="mt-4 space-y-1.5">
                 {response.provenance.metric_bindings.ambiguities.map((ambiguity, index) => (
-                  <li key={`${ambiguity.term}-${index}`} className="text-xs text-slate-600">
-                    <strong className="font-semibold text-slate-800">{ambiguity.term}</strong>:
+                  <li key={`${ambiguity.term}-${index}`} className="text-xs text-[var(--text-muted)]">
+                    <strong className="font-semibold text-[var(--text)]">{ambiguity.term}</strong>:
                     candidates {ambiguity.candidates.join(", ")}
                     {ambiguity.reason ? ` — ${ambiguity.reason}` : ""}
                   </li>
@@ -128,9 +128,9 @@ export default function RejectionPanels({
   if (state === "rejected_unsafe") {
     const checks = extractGuardrailChecks(response.provenance?.guardrail_report ?? null);
     return (
-      <section className="rounded-2xl border border-rose-200 bg-rose-50/70 p-5 shadow-sm">
+      <section className="rounded-2xl border border-[var(--danger)]/30 bg-[var(--danger-light)]/70 p-5 shadow-sm">
         <div className="flex items-start gap-3">
-          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-rose-600 text-white">
+          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--danger)] text-white">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -143,44 +143,44 @@ export default function RejectionPanels({
             </svg>
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-rose-700">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--danger-text)]">
               Rejected unsafe
             </p>
-            <h2 className="mt-1 text-base font-semibold text-slate-900">
+            <h2 className="mt-1 text-base font-semibold text-[var(--text)]">
               Query blocked by the safety guardrail
             </h2>
-            <p className="mt-1 text-sm leading-6 text-slate-600">
+            <p className="mt-1 text-sm leading-6 text-[var(--text-muted)]">
               {response.error ||
                 "The generated SQL violated the deterministic AST safety policy and was never executed."}
             </p>
             {response.error_code ? (
-              <span className="mt-2 inline-flex rounded-md bg-rose-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-rose-800 ring-1 ring-rose-200">
+              <span className="mt-2 inline-flex rounded-md bg-[var(--danger)]/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--danger-text)] ring-1 ring-[var(--danger)]/30">
                 {response.error_code}
               </span>
             ) : null}
 
             {checks.length > 0 ? (
               <div className="mt-4">
-                <p className="mb-1.5 text-xs font-semibold text-slate-700">Guardrail report</p>
+                <p className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">Guardrail report</p>
                 <ul className="space-y-1.5">
                   {checks.map((check, index) => (
                     <li
                       key={`${check.name}-${index}`}
-                      className="flex flex-wrap items-start gap-2 rounded-lg bg-white/80 px-2.5 py-2 text-xs ring-1 ring-rose-200"
+                      className="flex flex-wrap items-start gap-2 rounded-lg bg-[var(--bg-elevated)]/80 px-2.5 py-2 text-xs ring-1 ring-[var(--danger)]/30"
                     >
                       <span
                         className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
                           check.status === "fail"
-                            ? "bg-rose-100 text-rose-700"
+                            ? "bg-[var(--danger)]/20 text-[var(--danger-text)]"
                             : check.status === "pass"
-                              ? "bg-emerald-100 text-emerald-700"
-                              : "bg-amber-100 text-amber-800"
+                              ? "bg-[var(--success-light)] text-[var(--success-text)]"
+                              : "bg-[var(--warning-light)] text-[var(--warning-text)]"
                         }`}
                       >
                         {check.status}
                       </span>
-                      <span className="font-mono font-medium text-slate-700">{check.name}</span>
-                      {check.detail ? <span className="text-slate-500">— {check.detail}</span> : null}
+                      <span className="font-mono font-medium text-[var(--text)]">{check.name}</span>
+                      {check.detail ? <span className="text-[var(--text-muted)]">— {check.detail}</span> : null}
                     </li>
                   ))}
                 </ul>
@@ -189,10 +189,10 @@ export default function RejectionPanels({
 
             {response.sql ? (
               <details className="mt-4">
-                <summary className="cursor-pointer text-xs font-medium text-slate-600">
+                <summary className="cursor-pointer text-xs font-medium text-[var(--text-muted)]">
                   Rejected SQL (never executed)
                 </summary>
-                <pre className="scrollbar-thin mt-2 max-h-48 overflow-auto rounded-xl bg-slate-950 p-3 text-xs leading-5 text-slate-100">
+                <pre className="scrollbar-thin mt-2 max-h-48 overflow-auto rounded-xl bg-[var(--code-bg)] p-3 text-xs leading-5 text-[var(--code-text)]">
                   <code>{response.sql}</code>
                 </pre>
               </details>
@@ -215,9 +215,9 @@ export default function RejectionPanels({
       : [];
 
     return (
-      <section className="rounded-2xl border border-amber-300 bg-amber-50/75 p-5 shadow-sm">
+      <section className="rounded-2xl border border-[var(--warning)]/30 bg-[var(--warning-light)]/75 p-5 shadow-sm">
         <div className="flex items-start gap-3">
-          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-600 text-white">
+          <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--warning)] text-white">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -231,36 +231,36 @@ export default function RejectionPanels({
             </svg>
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-800">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--warning-text)]">
               Rejected cost
             </p>
-            <h2 className="mt-1 text-base font-semibold text-slate-900">
+            <h2 className="mt-1 text-base font-semibold text-[var(--text)]">
               Query rejected by the cost gate
             </h2>
-            <p className="mt-1 text-sm leading-6 text-slate-700">
+            <p className="mt-1 text-sm leading-6 text-[var(--text-muted)]">
               {diagnostic.main ||
                 response.error ||
                 "The EXPLAIN plan was classified Red and the query was not executed."}
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               {response.error_code ? (
-                <span className="inline-flex rounded-md bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-900 ring-1 ring-amber-300">
+                <span className="inline-flex rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--warning-text)] ring-1 ring-[var(--warning)]/30">
                   {response.error_code}
                 </span>
               ) : null}
               {response.provenance?.config ? (
-                <span className="inline-flex rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-amber-900 ring-1 ring-amber-300">
+                <span className="inline-flex rounded-md bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warning-text)] ring-1 ring-[var(--warning)]/30">
                   {response.provenance.config}
                 </span>
               ) : null}
             </div>
 
-            <div className="mt-4 rounded-xl border border-amber-200 bg-white/80 p-3.5">
-              <p className="text-xs font-semibold text-amber-900">Optimization hints</p>
+            <div className="mt-4 rounded-xl border border-[var(--warning)]/30 bg-[var(--bg-elevated)]/80 p-3.5">
+              <p className="text-xs font-semibold text-[var(--warning-text)]">Optimization hints</p>
               <ul className="mt-2 space-y-1.5">
                 {hints.map((hint) => (
-                  <li key={hint} className="flex items-start gap-2 text-xs leading-5 text-slate-700">
-                    <span className="mt-0.5 text-amber-600" aria-hidden="true">
+                  <li key={hint} className="flex items-start gap-2 text-xs leading-5 text-[var(--text-muted)]">
+                    <span className="mt-0.5 text-[var(--warning)]" aria-hidden="true">
                       ▸
                     </span>
                     <span>{hint}</span>
@@ -271,17 +271,17 @@ export default function RejectionPanels({
 
             {summaryEntries.length > 0 ? (
               <div className="mt-3">
-                <p className="mb-1.5 text-xs font-semibold text-slate-700">EXPLAIN summary</p>
+                <p className="mb-1.5 text-xs font-semibold text-[var(--text-muted)]">EXPLAIN summary</p>
                 <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   {summaryEntries.map(([key, value]) => (
                     <div
                       key={key}
-                      className="rounded-lg border border-amber-200 bg-white/70 px-2.5 py-2"
+                      className="rounded-lg border border-[var(--warning)]/30 bg-[var(--bg-elevated)]/70 px-2.5 py-2"
                     >
-                      <dt className="truncate text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      <dt className="truncate text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                         {humanizeToken(key)}
                       </dt>
-                      <dd className="mt-0.5 truncate font-mono text-xs text-slate-800">
+                      <dd className="mt-0.5 truncate font-mono text-xs text-[var(--text)]">
                         {metricValue(value)}
                       </dd>
                     </div>
@@ -303,21 +303,21 @@ export default function RejectionPanels({
         : "Request could not be completed";
 
   return (
-    <section className="rounded-2xl border border-slate-300 bg-white p-5 shadow-sm">
-      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+    <section className="rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] p-5 shadow-sm">
+      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
         {humanizeToken(state)}
       </p>
-      <h2 className="mt-1 text-base font-semibold text-slate-900">{title}</h2>
-      <p className="mt-1 text-sm leading-6 text-slate-600">
+      <h2 className="mt-1 text-base font-semibold text-[var(--text)]">{title}</h2>
+      <p className="mt-1 text-sm leading-6 text-[var(--text-muted)]">
         {response.error || "The pipeline returned a non-answer terminal state."}
       </p>
       {response.error_code ? (
-        <span className="mt-2 inline-flex rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
+        <span className="mt-2 inline-flex rounded-md bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--text-muted)] ring-1 ring-[var(--border)]">
           {response.error_code}
         </span>
       ) : null}
       {response.attempts.length > 0 ? (
-        <p className="mt-3 text-xs text-slate-500">
+        <p className="mt-3 text-xs text-[var(--text-muted)]">
           {response.attempts.length} generation {response.attempts.length === 1 ? "attempt" : "attempts"}{" "}
           recorded. Use a new question or inspect the server logs for details.
         </p>

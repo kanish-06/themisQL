@@ -24,18 +24,18 @@ export default function ResultsPanel({ response, onReloadResponse }: ResultsPane
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] px-4 py-3 shadow-sm sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--success-light)] px-2.5 py-1 text-xs font-semibold text-[var(--success-text)] ring-1 ring-[var(--success)]/30">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
             Answer ready
           </span>
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-[var(--text-muted)]">
             {response.provenance?.config ?? "C0"} ·{" "}
             {response.provenance?.model ?? "unknown model"}
           </span>
           {response.request_id ? (
-            <span className="font-mono text-[10px] text-slate-400">
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">
               {response.request_id.slice(0, 8)}…
             </span>
           ) : null}
@@ -43,7 +43,7 @@ export default function ResultsPanel({ response, onReloadResponse }: ResultsPane
         <button
           type="button"
           onClick={() => setDrawerOpen(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--text-muted)] transition hover:border-[var(--primary)] hover:bg-[var(--primary-light)] hover:text-[var(--primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           Inspect provenance &amp; replay
           <svg

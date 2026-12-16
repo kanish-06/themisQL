@@ -92,15 +92,15 @@ export default function DataTable({
   const exportDisabled = columns.length === 0 || rows.length === 0;
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 sm:px-5">
+    <section className="overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">Result rows</h2>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+          <h2 className="text-sm font-semibold text-[var(--text)]">Result rows</h2>
+          <span className="rounded-full bg-[var(--bg-muted)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-muted)]">
             {rowCount ?? rows.length} {rowCount === 1 ? "row" : "rows"}
           </span>
           {truncated ? (
-            <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+            <span className="rounded-full bg-[var(--warning-light)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warning-text)] ring-1 ring-[var(--warning)]/30">
               Truncated at row cap
             </span>
           ) : null}
@@ -110,7 +110,7 @@ export default function DataTable({
             type="button"
             disabled={exportDisabled}
             onClick={() => downloadRowsCsv(columns, sortedRows, exportName)}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50"
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] transition hover:border-[var(--primary)] hover:text-[var(--primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
           >
             Export CSV
           </button>
@@ -118,7 +118,7 @@ export default function DataTable({
             type="button"
             disabled={exportDisabled}
             onClick={() => downloadRowsJson(columns, sortedRows, exportName)}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition hover:border-indigo-300 hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-50"
+            className="rounded-lg border border-[var(--border)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] transition hover:border-[var(--primary)] hover:text-[var(--primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
           >
             Export JSON
           </button>
@@ -126,7 +126,7 @@ export default function DataTable({
       </div>
 
       {columns.length === 0 ? (
-        <div className="px-4 py-8 text-center text-sm text-slate-500">
+        <div className="px-4 py-8 text-center text-sm text-[var(--text-muted)]">
           No columns were returned for this query.
         </div>
       ) : (
@@ -136,7 +136,7 @@ export default function DataTable({
           }`}
         >
           <table className="min-w-full border-collapse text-left text-sm">
-            <thead className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur">
+            <thead className="sticky top-0 z-10 bg-[var(--bg-muted)]/95 backdrop-blur">
               <tr>
                 {columns.map((column, columnIndex) => {
                   const active = sort?.columnIndex === columnIndex;
@@ -144,18 +144,18 @@ export default function DataTable({
                     <th
                       key={`${column}-${columnIndex}`}
                       scope="col"
-                      className="whitespace-nowrap border-b border-slate-200 px-3 py-2.5 text-xs font-semibold text-slate-600 first:pl-4 last:pr-4"
+                      className="whitespace-nowrap border-b border-[var(--border)] px-3 py-2.5 text-xs font-semibold text-[var(--text-muted)] first:pl-4 last:pr-4"
                     >
                       <button
                         type="button"
                         onClick={() => toggleSort(columnIndex)}
-                        className="inline-flex items-center gap-1.5 rounded text-left uppercase tracking-wide hover:text-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                        className="inline-flex items-center gap-1.5 rounded text-left uppercase tracking-wide hover:text-[var(--primary)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                         title={`Sort by ${column}`}
                       >
                         <span>{column}</span>
                         <span
                           className={`text-[10px] ${
-                            active ? "text-indigo-600" : "text-slate-300"
+                            active ? "text-[var(--primary)]" : "text-[var(--text-muted)]"
                           }`}
                           aria-hidden="true"
                         >
@@ -172,7 +172,7 @@ export default function DataTable({
                 <tr>
                   <td
                     colSpan={columns.length}
-                    className="px-4 py-8 text-center text-sm text-slate-500"
+                    className="px-4 py-8 text-center text-sm text-[var(--text-muted)]"
                   >
                     Query succeeded but returned zero rows.
                   </td>
@@ -181,12 +181,12 @@ export default function DataTable({
                 sortedRows.map((row, rowIndex) => (
                   <tr
                     key={rowIndex}
-                    className="border-b border-slate-100 last:border-b-0 hover:bg-indigo-50/40"
+                    className="border-b border-[var(--border-muted)] last:border-b-0 hover:bg-[var(--primary-light)]/40"
                   >
                     {columns.map((column, columnIndex) => (
                       <td
                         key={`${rowIndex}-${column}-${columnIndex}`}
-                        className={`max-w-[360px] truncate whitespace-nowrap px-3 py-2.5 text-slate-700 first:pl-4 last:pr-4 ${
+                        className={`max-w-[360px] truncate whitespace-nowrap px-3 py-2.5 text-[var(--text)] first:pl-4 last:pr-4 ${
                           typeof row[columnIndex] === "number" ||
                           (typeof row[columnIndex] === "string" &&
                             row[columnIndex] !== "" &&
